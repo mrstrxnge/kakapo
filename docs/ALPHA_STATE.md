@@ -12,7 +12,7 @@ Entscheidungen und Vertragsdetails: `docs/DECISIONS.md`.
 | C · Reale Folge | offen — beweglicher/fester Gegenstand, Tragvolumen, Ablage, `interagieren` | — |
 | D · Lebensdienst und Persistenz | **teilweise** — Python-Kern unter `service/alpha_life` gehärtet (Vertrag v1 gegen gemeinsame Fixtures, `LifeJournal`: Zeitkonto, Reconcile, atomare Ablage, Einzelschreiber inkl. In-Prozess-Registry, geschlossener Schreiber ist terminal, ein Endergebnis je op, Start-Tick-Invariante, unveränderliche Ablage, ACK nur für Endergebnisse); **Gate noch nicht an die Szene verdrahtet**, kein Transport, keine echte Weltjournal-Persistenz | 48 Service-Tests grün |
 | E · Freie Modellentscheidung | offen — Modelladapter, echtes Vision-Modell, Chat, Kontextbudget | — |
-| F · Alpha-Abnahme | offen — Player-Test, Kontrollvarianten, Messbericht, Freigabe | Player baut (71 MB, Stamp `797643a`, dirty=false) |
+| F · Alpha-Abnahme | offen — Player-Test, Kontrollvarianten, Messbericht, Freigabe | Player baut (75 MB, Stamp `54fd026`, dirty=false) |
 
 ## Erster Arbeitsauftrag (Kapitel 15) — die zwei geforderten Prüfungen
 
@@ -73,8 +73,8 @@ cd service && python3 -m unittest discover -s tests -v   # Lebensdienst-Kern (48
 ```
 
 Ergebnisse: EditMode **50/50**, PlayMode **18/18**, Service **48/48** (nach Härtung + Erste-Person-Beobachter). Player: `out/player/Kakapo.app`
-(71 MB, Version 0.0.1, Stamp `797643a`, dirty=false — vor der Härtung gebaut). Ein Starttest des gebauten Players
-(GUI) steht noch aus.
+(Version 0.0.1, Stamp `54fd026`, dirty=false, 75 MB — nach Härtung + Erste-Person-Beobachter + HUD). Ein Starttest des
+gebauten Players (GUI) steht noch aus.
 
 ## Härtung nach unabhängiger Fundament-Abnahme (28.12.2026)
 
@@ -102,4 +102,4 @@ Ergebnisse: EditMode **50/50**, PlayMode **18/18**, Service **48/48** (nach Här
 3. **Transport** (Prozesskanal oder authentisierter Loopback) + Handshake + Python-Dienst
    anbinden; gemeinsame Fixtures als Vertragstest beider Seiten.
 4. **Phase E**: Modelladapter (lokales Vision-Modell), Kontextbudget, Chat, Diagnosezähler.
-5. **F3/F4-Diagnose** vollständig, HUD, Build-Stamp-Anzeige, Player-Abnahme (F/G).
+5. **F3/F4-Diagnose** vollständig, Player-Abnahme (F/G) — HUD mit Status/Build-Stamp vorhanden.

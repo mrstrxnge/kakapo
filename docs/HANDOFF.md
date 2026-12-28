@@ -6,10 +6,12 @@ Ziel: Clean-Room-Neubau eines autonomen Agenten in Unity nach `docs/UNITY_ALPHA_
 ## Jetzt
 - Repo: https://github.com/mrstrxnge/kakapo · `main` (dieses Doc ist der jüngste Commit).
 - Arbeitsort: `~/Developer/kakapo` (nicht iCloud). Arbeitsbaum sauber.
-- Verifiziert zuletzt: EditMode **50/50**, PlayMode **16/16** (Editor + Metal), Service **48/48** (unittest, 0,5 s).
+- Verifiziert zuletzt: EditMode **50/50**, PlayMode **18/18** (Editor + Metal), Service **48/48** (unittest, 0,5 s).
 - Härtung nach unabhängiger Fundament-Abnahme (28.12.2026): **P0-1…P0-6 umgesetzt** (C# + Python, Tests oben).
-  Der Player `out/player/Kakapo.app` (Stamp `797643a`) stammt von **vor** der Härtung → neu bauen.
-- App-Start geprüft (open -g, Metal 1920×1080, Log ohne Fehler); GUI-Bedienung im Player steht aus.
+  Player `out/player/Kakapo.app` ist mit Stamp `54fd026` (dirty=false) neu gebaut und läuft.
+- Beobachter ist ein Erste-Person-Läufer (Input System 6.7 Projekt-Actions Move/Look/Sprint, CharacterController, Shift = Sprint),
+  HUD oben links: „Kakapo 0.0.1 · BEREIT/LÄUFT/PAUSIERT · sim … s · seq … · pose …" + Build-Stamp. App-Start geprüft, Log ohne Fehler.
+  GUI-Bedienung im Player (WASD/Maus/Shift/P) noch nicht abgenommen.
 - Alle Angaben waren beim Schreiben wahr und sind vor erneutem Handeln zu prüfen.
 
 ## Architektur (Loop)
@@ -45,7 +47,7 @@ Offizielle Unity-Skills (Unity-Technologies/skills, Unity Companion License) lie
   Abschluss-Pose, Gate-Validierung ausgehender Nachrichten. Details: `docs/DECISIONS.md` Abschnitt „Härtung".
 - **A**: Vertrag v1 + Fixtures + Gate; 50/50 EditMode.
 - **B**: 16/16 PlayMode — u. a. POV nach 90°-Drehung ≠ Beobachterbild; Stop bei 0,4 m eines 2,0-m-Auftrags → Checkpoint enthält nur Pose/Zeit/Seq (kein Ziel), Restore stellt Pose/`pose_seq`/Uhr/`world_seq` wieder her; Debug-Marker 0 Pixel im POV, > 10 im Beobachterbild; async/sync-Readback bytegleich; dünne Wand blockiert (`aborted`, `blocked`); Pause friert Zeit/Pose/Bild und dynamische Kisten; CancelPending verwirft laufende Aufnahmen; Checkpoint-Backup/Fremdbindung/yaw-Augenpose.
-- **Player**: `BUILD_RESULT Succeeded errors=0`, Bundle `com.mrstrxnge.Kakapo`, Version 0.0.1, Stamp `797643a` (vor der Härtung). GUI-Bedienung im Player noch nicht abgenommen.
+- **Player**: `BUILD_RESULT Succeeded errors=0`, Bundle `com.mrstrxnge.Kakapo`, Version 0.0.1, Stamp `54fd026` (dirty=false). GUI-Bedienung im Player noch nicht abgenommen.
 - **Service**: 48/48 (Vertrag inkl. aller Fixtures; Journal: Lücke/Duplikat/Konflikt/Zeitkonto 200 ms/Reconcile/atomare Ablage/Corruption/flock+Registry/terminale Schließung/op-Ende/Start-Tick/Immutable/Lost-ACK).
 
 ## Entscheidungen (nicht neu verhandeln)
@@ -66,8 +68,8 @@ Offizielle Unity-Skills (Unity-Technologies/skills, Unity Companion License) lie
    Kill/Restart an definierten Grenzen, verlorene ACKs, falsche Bindung, veraltete Vorschläge einspeisen.
 2. **P1-5/P1-6 (Python)**: Profilidentität gegen Journal binden; Commit-Punkt/Snapshot-Fehlerfälle (evtl. sqlite3).
 3. **P2-Hygiene**: explizite Welt-Layer (Default-only-EyeMask blendet User-Layer aus), Builder nur Testszene,
-   CI-Exit/Skip/Kommazahl-Prüfung, HUD mit Build-Stamp, Modul-Docstrings „BlenderMind" bereinigen.
-4. **Player neu bauen** (Stamp nach Härtung) und GUI-Starttest (P = Simulation).
+   CI-Exit/Skip/Kommazahl-Prüfung, Modul-Docstrings „BlenderMind" bereinigen.
+4. GUI-Starttest im Player: WASD laufen, Maus umsehen, Shift sprinten, P = Simulation starten (HUD zeigt LÄUFT + sim-Zeit).
 5. Danach erst **Phase C**: Gegenstand beweglich/fest (sichtgleich), generische Interaktion, Tragen/Ablage; T06/T07.
    Dann E (Modelladapter/Chat/Kontextbudget) und F (Abnahme, H4: frischer Checkout, alle Tests, 20-min-Lauf).
 
