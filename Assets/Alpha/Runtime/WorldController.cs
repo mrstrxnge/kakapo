@@ -1,4 +1,6 @@
+using System;
 using System.IO;
+using System.Text;
 using UnityEngine;
 
 namespace Alpha.Runtime
@@ -7,12 +9,17 @@ namespace Alpha.Runtime
     /// Phase B world orchestration: deterministic simulation clock, start/pause/stop,
     /// tick persistence counter, temporary pose checkpoint (measured pose only, no goal),
     /// path trail. The world contract gate is attached in a later phase.
+    /// All simulation relevant physics is stepped from here (Physics.simulationMode = Script),
+    /// so a pause really freezes the whole world, not only this component's FixedUpdate.
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class WorldController : MonoBehaviour
     {
         /// <summary>Every 5 fixed steps (100 ms) one time tick is persisted (gets a new world seq).</summary>
         public const int TickEverySteps = 5;
+
+        /// <summary>A body below this height has left the walkable world (fall guard).</summary>
+        public const float FallLimitMeters = -2f;
 
         public BodyRig Rig;
         public BodyController Body;
@@ -29,6 +36,7 @@ namespace Alpha.Runtime
         public bool Paused { get; private set; }
         public bool Stopped { get; private set; }
         public bool Started { get; private set; }
+        public bool FallDetected { get; private set; }
 
         /// <summary>Last persisted world event sequence (starts at -1; seq 0 is the start tick at sim_ms 0).</summary>
         public long WorldSeq { get; private set; } = -1;
@@ -41,6 +49,13 @@ namespace Alpha.Runtime
             {
                 CheckpointPath = Path.Combine(Application.temporaryCachePath, "alpha_pose_checkpoint.json");
             }
+            // Own the physics step: no automatic physics while paused, fixed step from SimClock.
+            Physics.simulationMode = SimulationMode.Script;
+        }
+
+        private void OnDestroy()
+        {
+            Physics.simulationMode = SimulationMode.FixedUpdate;
         }
 
         private void FixedUpdate()
@@ -55,7 +70,17 @@ namespace Alpha.Runtime
             Clock.Advance();
             if (Clock.Step % TickEverySteps == 0) WorldSeq++;
             if (Body != null) Body.Step(SimClock.FixedDt, Clock.SimMs);
-            if (Rig != null) Rig.Measure(Clock.SimMs);
+            Physics.Simulate(SimClock.FixedDt);
+            if (Rig != null)
+            {
+                Rig.Measure(Clock.SimMs);
+                if (Body != null) Body.AfterMeasure(Rig.LastPose);
+                if (Rig.LastPose.Feet.y < FallLimitMeters)
+                {
+                    FallDetected = true;
+                    Pause();
+                }
+            }
             if (Trail != null && Rig != null) Trail.Record(Rig.transform.position);
             StepsExecuted++;
         }
@@ -79,7 +104,12 @@ namespace Alpha.Runtime
             Running = false;
             Paused = true;
             if (Body != null) Body.Interrupt("pause");
-            if (Rig != null) Rig.Measure(Clock.SimMs);
+            if (Eyes != null) Eyes.CancelPending();
+            if (Rig != null)
+            {
+                Rig.Measure(Clock.SimMs);
+                if (Body != null) Body.AfterMeasure(Rig.LastPose);
+            }
         }
 
         public void ResumeFromPause()
@@ -104,10 +134,19 @@ namespace Alpha.Runtime
             Paused = false;
             Stopped = true;
             if (Body != null) Body.Interrupt("stop");
-            if (Rig != null) Rig.Measure(Clock.SimMs);
+            if (Eyes != null) Eyes.CancelPending();
+            if (Rig != null)
+            {
+                Rig.Measure(Clock.SimMs);
+                if (Body != null) Body.AfterMeasure(Rig.LastPose);
+            }
             return SaveCheckpoint();
         }
 
+        /// <summary>
+        /// Writes the checkpoint atomically: unique temp file, flushed to disk, then renamed over
+        /// the target; the previous intact file is kept as .bak. No other instance shares the temp name.
+        /// </summary>
         public string SaveCheckpoint()
         {
             var pose = Rig != null ? Rig.LastPose : null;
@@ -125,11 +164,48 @@ namespace Alpha.Runtime
             };
             string dir = Path.GetDirectoryName(CheckpointPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            string tmp = CheckpointPath + ".tmp";
-            File.WriteAllText(tmp, cp.ToJson());
-            if (File.Exists(CheckpointPath)) File.Delete(CheckpointPath);
+            string tmp = CheckpointPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            byte[] bytes = new UTF8Encoding(false).GetBytes(cp.ToJson());
+            using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(bytes, 0, bytes.Length);
+                fs.Flush(true);
+            }
+            string backup = CheckpointPath + ".bak";
+            if (File.Exists(CheckpointPath))
+            {
+                try
+                {
+                    File.Replace(tmp, CheckpointPath, backup, true);
+                    return CheckpointPath;
+                }
+                catch (Exception)
+                {
+                    // Runtime without File.Replace on this platform: copy the old state to .bak, then swap.
+                    try { File.Copy(CheckpointPath, backup, true); } catch (Exception) { }
+                    File.Delete(CheckpointPath);
+                }
+            }
             File.Move(tmp, CheckpointPath);
             return CheckpointPath;
+        }
+
+        private bool HasGroundBelow(Vector3 feet)
+        {
+            if (Rig == null || Rig.Controller == null) return true;
+            bool was = Rig.Controller.enabled;
+            Rig.Controller.enabled = false;
+            try
+            {
+                Physics.SyncTransforms();
+                RaycastHit hit;
+                return Physics.Raycast(feet + Vector3.up * 0.25f, Vector3.down, out hit, 0.6f, AlphaLayers.EyeMask, QueryTriggerInteraction.Ignore);
+            }
+            finally
+            {
+                Rig.Controller.enabled = was;
+                Physics.SyncTransforms();
+            }
         }
 
         public bool LoadCheckpoint(out string error)
@@ -142,13 +218,34 @@ namespace Alpha.Runtime
             }
             PoseCheckpoint cp;
             if (!PoseCheckpoint.TryParse(File.ReadAllText(CheckpointPath), out cp, out error)) return false;
+            if (cp.World != WorldId || cp.Line != LineId)
+            {
+                error = "checkpoint belongs to another world or line";
+                return false;
+            }
+            if (cp.Seq < 0 || cp.PoseSeq <= 0)
+            {
+                error = "checkpoint has an invalid sequence";
+                return false;
+            }
             if (cp.SimMs % SimClock.StepMs != 0)
             {
                 error = "sim_ms is not aligned to the fixed step";
                 return false;
             }
+            if (Body != null && Body.HasActiveCommand)
+            {
+                error = "cannot load a checkpoint while a body command is active";
+                return false;
+            }
+            if (!HasGroundBelow(cp.Feet))
+            {
+                error = "checkpoint pose has no walkable ground";
+                return false;
+            }
             if (Rig != null)
             {
+                // The eye pose is rebuilt from the actually restored rig (body yaw included).
                 Rig.RestorePose(new PoseSample
                 {
                     PoseSeq = cp.PoseSeq,
@@ -157,8 +254,6 @@ namespace Alpha.Runtime
                     BodyYawDeg = cp.BodyYawDeg,
                     HeadYawDeg = cp.HeadYawDeg,
                     HeadPitchDeg = cp.HeadPitchDeg,
-                    EyePosition = cp.Feet + new Vector3(0f, Rig.EyeHeight, Rig.EyeForward),
-                    EyeRotation = Quaternion.Euler(-cp.HeadPitchDeg, cp.BodyYawDeg + cp.HeadYawDeg, 0f),
                 });
             }
             Clock.SetStep(cp.SimMs / SimClock.StepMs);

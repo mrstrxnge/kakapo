@@ -85,7 +85,18 @@ namespace Alpha.Runtime
             }
             Physics.SyncTransforms();
             PoseSeq = pose.PoseSeq;
-            LastPose = pose.Clone();
+            // Rebuild the eye pose from the actually restored rig (body yaw turns the forward eye offset).
+            LastPose = new PoseSample
+            {
+                PoseSeq = pose.PoseSeq,
+                SimMs = pose.SimMs,
+                Feet = transform.position,
+                BodyYawDeg = BodyYawDeg,
+                HeadYawDeg = HeadYawDeg,
+                HeadPitchDeg = HeadPitchDeg,
+                EyePosition = Eye != null ? Eye.position : transform.position + Vector3.up * EyeHeight,
+                EyeRotation = Eye != null ? Eye.rotation : transform.rotation,
+            };
         }
 
         /// <summary>Teleports the feet to a ground position and clears the head (start/reset).</summary>

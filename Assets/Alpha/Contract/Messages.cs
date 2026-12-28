@@ -128,6 +128,17 @@ namespace Alpha.Contract
         {
             return (WorldMessage)MemberwiseClone();
         }
+
+        /// <summary>Deep copy: nested payloads are copied too, so no mutable state is shared across the gate boundary.</summary>
+        public WorldMessage Clone()
+        {
+            var copy = (WorldMessage)MemberwiseClone();
+            copy.Image = Image != null ? new ImageInfo { Format = Image.Format, Width = Image.Width, Height = Image.Height } : null;
+            copy.Action = Action != null ? Action.Clone() : null;
+            copy.Sensed = Sensed != null ? Sensed.Clone() : null;
+            copy.Record = Record != null ? Record.Clone() : null;
+            return copy;
+        }
     }
 
     public static class ContractLimits

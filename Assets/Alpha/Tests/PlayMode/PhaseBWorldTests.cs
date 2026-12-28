@@ -33,7 +33,11 @@ namespace Alpha.Tests.PlayMode
             Time.timeScale = 1f;
             if (_refs != null && _refs.Root != null) UnityEngine.Object.DestroyImmediate(_refs.Root);
             _refs = null;
-            if (!string.IsNullOrEmpty(_checkpointPath) && File.Exists(_checkpointPath)) File.Delete(_checkpointPath);
+            if (!string.IsNullOrEmpty(_checkpointPath))
+            {
+                if (File.Exists(_checkpointPath)) File.Delete(_checkpointPath);
+                if (File.Exists(_checkpointPath + ".bak")) File.Delete(_checkpointPath + ".bak");
+            }
         }
 
         private static bool ByteArraysEqual(byte[] a, byte[] b)
@@ -389,7 +393,7 @@ namespace Alpha.Tests.PlayMode
         }
 
         [UnityTest]
-        public IEnumerator BoundedBuffers_DropStalePendingFrames()
+        public IEnumerator BoundedBuffers_RejectRequestsWhenPipelineIsFull()
         {
             _refs.World.StartSimulation();
             yield return WaitFixed(2);
@@ -398,9 +402,133 @@ namespace Alpha.Tests.PlayMode
             string id1, id2, id3, err;
             Assert.IsTrue(_refs.Eyes.TryRequest(_refs.World.WorldSeq, out id1, out err), err);
             Assert.IsTrue(_refs.Eyes.TryRequest(_refs.World.WorldSeq, out id2, out err), err);
-            Assert.IsTrue(_refs.Eyes.TryRequest(_refs.World.WorldSeq, out id3, out err), err);
-            Assert.GreaterOrEqual(_refs.Eyes.DroppedPending, 1, "a bounded buffer must drop stale pending frames");
-            Assert.LessOrEqual(_refs.Eyes.PendingCount, _refs.Eyes.MaxPending);
+            Assert.AreEqual(2, _refs.Eyes.InFlight, "two async readbacks are in flight");
+            Assert.IsFalse(_refs.Eyes.TryRequest(_refs.World.WorldSeq, out id3, out err), "a full pipeline must reject new captures");
+            Assert.IsNull(id3);
+            Assert.AreEqual(1, _refs.Eyes.RejectedBacklog);
+            Assert.LessOrEqual(_refs.Eyes.InFlight, _refs.Eyes.MaxPending);
+
+            // The two accepted captures still arrive.
+            EyeSensor.CapturedFrame f1 = null, f2 = null;
+            for (int i = 0; i < 300 && (f1 == null || f2 == null); i++)
+            {
+                if (f1 == null) _refs.Eyes.TryGetReady(id1, out f1);
+                if (f2 == null) _refs.Eyes.TryGetReady(id2, out f2);
+                yield return null;
+            }
+            Assert.IsNotNull(f1);
+            Assert.IsNotNull(f2);
+            Assert.IsTrue(f1.Ok, f1.Error ?? "frame 1 failed");
+            Assert.IsTrue(f2.Ok, f2.Error ?? "frame 2 failed");
+            Assert.AreEqual(0, _refs.Eyes.InFlight);
+        }
+
+        [UnityTest]
+        public IEnumerator CancelPending_DropsInFlightFrame_NeverPublishesIt()
+        {
+            _refs.World.StartSimulation();
+            yield return WaitFixed(2);
+            _refs.World.Pause();
+
+            string id, err;
+            Assert.IsTrue(_refs.Eyes.TryRequest(_refs.World.WorldSeq, out id, out err), err);
+            Assert.AreEqual(1, _refs.Eyes.CancelPending(), "the in-flight capture must be invalidated");
+            for (int i = 0; i < 20; i++) yield return null;
+
+            EyeSensor.CapturedFrame f;
+            Assert.IsFalse(_refs.Eyes.TryGetReady(id, out f), "a cancelled capture must never be published");
+            Assert.GreaterOrEqual(_refs.Eyes.DroppedPending, 1);
+            Assert.AreEqual(0, _refs.Eyes.InFlight);
+        }
+
+        [UnityTest]
+        public IEnumerator PausedWorld_AlsoFreezesDynamicPhysics()
+        {
+            _refs.World.StartSimulation();
+            yield return WaitFixed(2);
+            _refs.World.Pause();
+
+            var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            cube.transform.position = new Vector3(1.5f, 2.5f, -1.0f);
+            cube.AddComponent<Rigidbody>();
+            float y0 = cube.transform.position.y;
+            try
+            {
+                yield return WaitFixed(15);
+                Assert.AreEqual(y0, cube.transform.position.y, 1e-3f, "dynamic physics moved while the world is paused");
+
+                _refs.World.ResumeFromPause();
+                yield return WaitFixed(15);
+                Assert.Less(cube.transform.position.y, y0 - 0.05f, "dynamic physics did not resume after unpausing");
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(cube);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator Checkpoint_SaveTwice_KeepsBackup_AndLeavesNoTempFiles()
+        {
+            _refs.World.StartSimulation();
+            yield return WaitFixed(2);
+            string err;
+            Assert.IsTrue(_refs.Body.TryStart(BodyCommand.Go(0.6f), out err), err);
+            CommandOutcome o = null;
+            yield return WaitOutcome(BodyCommandKind.Go, 6f, x => o = x);
+
+            string first = File.ReadAllText(_refs.World.SaveCheckpoint());
+            _refs.World.Stop(); // second save
+            string backup = _checkpointPath + ".bak";
+            Assert.IsTrue(File.Exists(backup), "the previous intact checkpoint must be kept as .bak");
+            Assert.AreEqual(first, File.ReadAllText(backup));
+            string dir = Path.GetDirectoryName(_checkpointPath);
+            string[] leftovers = Directory.GetFiles(dir, Path.GetFileName(_checkpointPath) + ".*.tmp");
+            Assert.AreEqual(0, leftovers.Length, "no temp files may be left behind");
+
+            PoseCheckpoint cp;
+            string perr;
+            Assert.IsTrue(PoseCheckpoint.TryParse(File.ReadAllText(_checkpointPath), out cp, out perr), perr);
+        }
+
+        [UnityTest]
+        public IEnumerator Checkpoint_ForeignBinding_AndNegativeSeq_AreRejected()
+        {
+            _refs.World.StartSimulation();
+            yield return WaitFixed(2);
+            _refs.World.Stop();
+
+            string original = File.ReadAllText(_checkpointPath);
+            File.WriteAllText(_checkpointPath, original.Replace("\"world\":\"alpha01\"", "\"world\":\"w9\""));
+            string err;
+            Assert.IsFalse(_refs.World.LoadCheckpoint(out err), "a checkpoint from another world must be rejected");
+            StringAssert.Contains("another world", err);
+
+            int i = original.IndexOf("\"seq\":", StringComparison.Ordinal);
+            int j = original.IndexOfAny(new[] { ',', '}' }, i);
+            string tampered = original.Substring(0, i) + "\"seq\":-5" + original.Substring(j);
+            PoseCheckpoint cp;
+            string perr;
+            Assert.IsFalse(PoseCheckpoint.TryParse(tampered, out cp, out perr), "a negative seq must be rejected");
+        }
+
+        [UnityTest]
+        public IEnumerator Checkpoint_Restore_KeepsBodyYawInEyePose()
+        {
+            _refs.World.StartSimulation();
+            yield return WaitFixed(2);
+            string err;
+            Assert.IsTrue(_refs.Body.TryStart(BodyCommand.Turn(90f), out err), err);
+            CommandOutcome o = null;
+            yield return WaitOutcome(BodyCommandKind.Turn, 6f, x => o = x);
+            Vector3 spawn = _refs.Rig.LastPose.Feet;
+            _refs.World.Stop();
+
+            _refs.Rig.PlaceAt(new Vector3(1f, 0f, 1f), 0f);
+            Assert.IsTrue(_refs.World.LoadCheckpoint(out err), err);
+            Assert.AreEqual(90f, _refs.Rig.BodyYawDeg, 0.5f);
+            Assert.AreEqual(spawn.x + 0.08f, _refs.Rig.LastPose.EyePosition.x, 1e-3f, "eye offset must be rotated by body yaw");
+            Assert.AreEqual(spawn.z, _refs.Rig.LastPose.EyePosition.z, 1e-3f);
         }
     }
 }

@@ -34,6 +34,9 @@ namespace Alpha.Contract
         AwaitingAck,
         Paused,
         Stopped,
+        /// <summary>Protocol/reconcile conflict: only finalizing an accepted operation, acking its result,
+        /// reconciling facts and a fresh handshake (Disconnect -> Connect -> Confirm) are allowed.</summary>
+        Locked,
     }
 
     public enum ProposalDisposition
@@ -130,8 +133,8 @@ namespace Alpha.Contract
         private long _generation;
         private bool _paused;
         private bool _resumeRequested;
-        private bool _blocked;
-        private bool _protocolLocked;
+        private ErrorCode _lockCode = ErrorCode.None;
+        private bool _servicePaused;
         private long _lastSimMs;
         private long _opCounter;
         private int _sessionCounter;
@@ -147,20 +150,64 @@ namespace Alpha.Contract
 
         public GateConfig Config => _cfg;
         public GateState State => _state;
-        public bool Blocked => _blocked || _protocolLocked;
+        public bool Blocked => _lockCode != ErrorCode.None;
+        public bool IsLocked => _lockCode != ErrorCode.None;
+        public ErrorCode LockCode => _lockCode;
         public string Session => _session;
         public long Generation => _generation;
         public long LastSeq => _journal.Count - 1;
         public long LastSimMs => _lastSimMs;
         public string OpenOp => _window != null ? _window.Op : null;
         public bool HasPendingResult => _pendingResult != null;
-        public WorldMessage PendingResult => _pendingResult;
-        public IReadOnlyList<WorldMessage> Journal => _journal;
+        public WorldMessage PendingResult => _pendingResult != null ? _pendingResult.Clone() : null;
+        public IReadOnlyList<WorldMessage> Journal
+        {
+            get
+            {
+                var copy = new List<WorldMessage>(_journal.Count);
+                for (int i = 0; i < _journal.Count; i++) copy.Add(_journal[i].Clone());
+                return copy;
+            }
+        }
         public bool IsPaused => _paused;
+
+        private bool HasUnfinishedOperation => _window != null && _window.ProposalAccepted && !_window.Completed;
 
         private static ContractError Fail(ErrorCode code, string detail)
         {
             return new ContractError(code, detail);
+        }
+
+        /// <summary>Engages the single gate lock: no new windows, commands or time while locked.</summary>
+        private void EngageLock(ErrorCode code)
+        {
+            _lockCode = code;
+            if (_window != null && !_window.ProposalAccepted) _window = null;
+            if (_state == GateState.Ready || _state == GateState.AwaitingChoice || _state == GateState.Executing ||
+                _state == GateState.AwaitingAck || _state == GateState.Paused)
+            {
+                _state = GateState.Locked;
+            }
+        }
+
+        private ContractError LockedError(string detail)
+        {
+            return new ContractError(_lockCode == ErrorCode.None ? ErrorCode.ProtocolConflict : _lockCode,
+                "world is locked (" + _lockCode + "): " + detail);
+        }
+
+        /// <summary>Every outgoing message is checked against the contract parser before it may leave the gate.</summary>
+        private static bool ValidateGenerated(WorldMessage message, out ContractError error)
+        {
+            error = default;
+            WorldMessage parsed;
+            ContractError perr;
+            if (!MessageParser.TryParse(MessageWriter.ToJson(message), out parsed, out perr))
+            {
+                error = new ContractError(ErrorCode.BadValue, "gate generated an invalid message: " + perr);
+                return false;
+            }
+            return true;
         }
 
         // ------------------------------------------------------------------ connect / reconcile
@@ -173,11 +220,11 @@ namespace Alpha.Contract
                 outcome.Error = Fail(ErrorCode.InvalidState, "connect requires Disconnected, was " + _state);
                 return false;
             }
-            _protocolLocked = false;
-            _blocked = false;
+            _lockCode = ErrorCode.None;
             _resumeRequested = false;
 
             if (offer == null) { outcome.Error = Fail(ErrorCode.BadValue, "missing offer"); return false; }
+            _servicePaused = offer.ServicePaused;
             if (offer.Version != MessageParser.Version)
             {
                 outcome.Error = Fail(ErrorCode.UnknownVersion, "protocol version " + offer.Version);
@@ -209,7 +256,7 @@ namespace Alpha.Contract
                 if (!known)
                 {
                     _state = GateState.Reconciling;
-                    _blocked = true;
+                    _lockCode = ErrorCode.ReconcileConflict;
                     outcome.Error = Fail(ErrorCode.ReconcileConflict, "service reports unknown open op '" + offer.ServiceOpenOp + "'");
                     return false;
                 }
@@ -218,7 +265,7 @@ namespace Alpha.Contract
             if (offer.ServiceProcessedSeq < -1 || offer.ServiceProcessedSeq > LastSeq)
             {
                 _state = GateState.Reconciling;
-                _blocked = true;
+                _lockCode = ErrorCode.ReconcileConflict;
                 outcome.Error = Fail(ErrorCode.ReconcileConflict, "service processed seq " + offer.ServiceProcessedSeq + " outside [-1," + LastSeq + "]");
                 return false;
             }
@@ -227,7 +274,7 @@ namespace Alpha.Contract
             if (offer.ServiceSimMs != expectedSim)
             {
                 _state = GateState.Reconciling;
-                _blocked = true;
+                _lockCode = ErrorCode.ReconcileConflict;
                 outcome.Error = Fail(ErrorCode.ReconcileConflict, "service sim time " + offer.ServiceSimMs + " differs from world " + expectedSim);
                 return false;
             }
@@ -241,6 +288,24 @@ namespace Alpha.Contract
                 if (seq < 0) continue;
                 outcome.Replays.Add(MakeReplay(_journal[(int)seq]));
             }
+            // A still unacknowledged end result is repeated for comparison even when the service
+            // already stored later ticks (lost ACK).
+            if (_pendingResult != null && _pendingResult.Seq <= offer.ServiceProcessedSeq)
+            {
+                outcome.Replays.Add(MakeReplay(_pendingResult));
+            }
+            for (int i = 0; i < outcome.Replays.Count; i++)
+            {
+                ContractError replayError;
+                if (!ValidateGenerated(outcome.Replays[i], out replayError))
+                {
+                    outcome.Accepted = false;
+                    outcome.Replays.Clear();
+                    outcome.Error = replayError;
+                    _lockCode = ErrorCode.ReconcileConflict;
+                    return false;
+                }
+            }
             return true;
         }
 
@@ -248,17 +313,25 @@ namespace Alpha.Contract
         {
             error = default;
             if (_state != GateState.Reconciling) { error = Fail(ErrorCode.InvalidState, "confirm requires Reconciling, was " + _state); return false; }
-            if (_blocked || _protocolLocked) { error = Fail(ErrorCode.ReconcileConflict, "reconciliation blocked"); return false; }
+            if (_lockCode != ErrorCode.None) { error = Fail(_lockCode, "reconciliation is locked"); return false; }
+            if (HasUnfinishedOperation)
+            {
+                error = Fail(ErrorCode.InvalidState, "unfinished accepted operation must be finalized before reconciliation completes");
+                return false;
+            }
 
             if (_resumeRequested)
             {
                 _paused = false;
                 _resumeRequested = false;
             }
+            if (_servicePaused)
+            {
+                _paused = true;
+                _servicePaused = false;
+            }
 
-            if (_window != null && _window.ProposalAccepted && !_window.Completed)
-                _state = GateState.Executing;
-            else if (_pendingResult != null)
+            if (_pendingResult != null)
                 _state = _paused ? GateState.Paused : GateState.AwaitingAck;
             else
                 _state = _paused ? GateState.Paused : GateState.Ready;
@@ -280,6 +353,11 @@ namespace Alpha.Contract
         {
             observe = null;
             error = default;
+            if (_lockCode != ErrorCode.None)
+            {
+                error = LockedError("open window is not allowed");
+                return false;
+            }
             if (_state != GateState.Ready)
             {
                 error = Fail(ErrorCode.InvalidState, "open window requires Ready, was " + _state);
@@ -334,6 +412,7 @@ namespace Alpha.Contract
                 RemainingMs = remainingMs,
                 Image = new ImageInfo { Format = "png", Width = snapshot.ImageWidth, Height = snapshot.ImageHeight },
             };
+            if (!ValidateGenerated(observe, out error)) return false;
             _state = GateState.AwaitingChoice;
             return true;
         }
@@ -369,9 +448,9 @@ namespace Alpha.Contract
                 error = Fail(ErrorCode.BindingMismatch, "proposal binding differs from world");
                 return ProposalDisposition.Rejected;
             }
-            if (_protocolLocked)
+            if (_lockCode != ErrorCode.None)
             {
-                error = Fail(ErrorCode.ProtocolConflict, "protocol locked after conflict");
+                error = LockedError("proposal rejected");
                 return ProposalDisposition.Rejected;
             }
             if (_state == GateState.Stopped)
@@ -409,7 +488,7 @@ namespace Alpha.Contract
                 {
                     if (!sameBinding || proposal.Action == null || !proposal.Action.SameAs(_window.AcceptedAction))
                     {
-                        _protocolLocked = true;
+                        EngageLock(ErrorCode.ProtocolConflict);
                         error = Fail(ErrorCode.ProtocolConflict, "same op with different content");
                         return ProposalDisposition.Rejected;
                     }
@@ -473,10 +552,20 @@ namespace Alpha.Contract
         {
             tick = null;
             error = default;
+            if (_lockCode != ErrorCode.None)
+            {
+                error = LockedError("no simulation time advances while locked");
+                return false;
+            }
             if (_state != GateState.Ready && _state != GateState.AwaitingChoice &&
                 _state != GateState.Executing && _state != GateState.AwaitingAck)
             {
                 error = Fail(ErrorCode.InvalidState, "no simulation time advances while " + _state);
+                return false;
+            }
+            if (_journal.Count == 0 && simMs != 0)
+            {
+                error = Fail(ErrorCode.BadValue, "the first persisted event of a line is the start tick at sim_ms 0");
                 return false;
             }
             if (simMs < _lastSimMs)
@@ -496,7 +585,8 @@ namespace Alpha.Contract
                 SimMs = simMs,
                 FromMs = _lastSimMs,
             };
-            _journal.Add(tick);
+            if (!ValidateGenerated(tick, out error)) { tick = null; return false; }
+            _journal.Add(tick.Clone());
             _lastSimMs = simMs;
             return true;
         }
@@ -505,12 +595,18 @@ namespace Alpha.Contract
         {
             progress = null;
             error = default;
+            if (_lockCode != ErrorCode.None)
+            {
+                error = LockedError("progress is not allowed while locked");
+                return false;
+            }
             if (_state != GateState.Executing || _window == null || !_window.ProposalAccepted || _window.Completed)
             {
                 error = Fail(ErrorCode.InvalidState, "progress requires an unfinished accepted operation, was " + _state);
                 return false;
             }
             if (pose == null) { error = Fail(ErrorCode.BadValue, "missing pose"); return false; }
+            if (pose.PoseSeq < 0) { error = Fail(ErrorCode.BadValue, "invalid pose_seq"); return false; }
             if (simMs < _lastSimMs) { error = Fail(ErrorCode.BadValue, "sim_ms must not decrease"); return false; }
             progress = new WorldMessage
             {
@@ -528,7 +624,8 @@ namespace Alpha.Contract
                 PoseSeq = pose.PoseSeq,
                 Sensed = sensed != null ? sensed.Clone() : new Sensed(),
             };
-            _journal.Add(progress);
+            if (!ValidateGenerated(progress, out error)) { progress = null; return false; }
+            _journal.Add(progress.Clone());
             _lastSimMs = simMs;
             return true;
         }
@@ -537,12 +634,13 @@ namespace Alpha.Contract
         {
             result = null;
             error = default;
-            if (_window == null || !_window.ProposalAccepted || _window.Completed)
+            if (!HasUnfinishedOperation)
             {
                 error = Fail(ErrorCode.InvalidState, "no unfinished accepted operation to complete");
                 return false;
             }
-            if (_state != GateState.Executing && _state != GateState.Paused && _state != GateState.Stopped)
+            if (_state != GateState.Executing && _state != GateState.Paused && _state != GateState.Stopped &&
+                _state != GateState.Reconciling && _state != GateState.Locked)
             {
                 error = Fail(ErrorCode.InvalidState, "cannot complete while " + _state);
                 return false;
@@ -575,9 +673,10 @@ namespace Alpha.Contract
                 BaseSeq = _window.BaseSeq,
                 FromMs = _lastSimMs,
             };
-            _journal.Add(result);
+            if (!ValidateGenerated(result, out error)) { result = null; return false; }
+            _journal.Add(result.Clone());
             _lastSimMs = simMs;
-            _pendingResult = result;
+            _pendingResult = result.Clone();
             _window.Completed = true;
             if (_state == GateState.Executing) _state = GateState.AwaitingAck;
             return true;
@@ -656,23 +755,28 @@ namespace Alpha.Contract
                 error = Fail(ErrorCode.StaleGeneration, "reconcile generation " + reconcile.Generation + " != " + _generation);
                 return false;
             }
-            if (reconcile.AfterSeq > LastSeq)
+            if (_lockCode != ErrorCode.None)
             {
-                _blocked = true;
-                error = Fail(ErrorCode.ReconcileConflict, "after_seq " + reconcile.AfterSeq + " is ahead of world " + LastSeq);
+                error = LockedError("reconcile is not allowed while locked");
                 return false;
             }
-            if (_blocked)
+            if (reconcile.AfterSeq > LastSeq)
             {
-                error = Fail(ErrorCode.ReconcileConflict, "world is locked by a reconciliation conflict");
+                EngageLock(ErrorCode.ReconcileConflict);
+                error = Fail(ErrorCode.ReconcileConflict, "after_seq " + reconcile.AfterSeq + " is ahead of world " + LastSeq);
                 return false;
             }
 
             var list = new List<WorldMessage>();
-            if (_pendingResult != null && _pendingResult.Seq == reconcile.AfterSeq)
-                list.Add(MakeReplay(_pendingResult));
             for (long seq = reconcile.AfterSeq + 1; seq <= LastSeq; seq++)
                 list.Add(MakeReplay(_journal[(int)seq]));
+            // Lost ACK: repeat the still open end result for comparison even if later records exist.
+            if (_pendingResult != null && _pendingResult.Seq <= reconcile.AfterSeq)
+                list.Add(MakeReplay(_pendingResult));
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (!ValidateGenerated(list[i], out error)) return false;
+            }
             replays = list;
             return true;
         }
@@ -682,7 +786,8 @@ namespace Alpha.Contract
         public bool Pause(out ContractError error)
         {
             error = default;
-            if (_state == GateState.Disconnected || _state == GateState.Stopped || _state == GateState.Paused || _state == GateState.Reconciling)
+            if (_state == GateState.Disconnected || _state == GateState.Stopped || _state == GateState.Paused ||
+                _state == GateState.Reconciling || _state == GateState.Locked || _lockCode != ErrorCode.None)
             {
                 error = Fail(ErrorCode.InvalidState, "cannot pause while " + _state);
                 return false;
@@ -739,8 +844,8 @@ namespace Alpha.Contract
             _generation = 0;
             _paused = false;
             _resumeRequested = false;
-            _blocked = false;
-            _protocolLocked = false;
+            _lockCode = ErrorCode.None;
+            _servicePaused = false;
             _state = GateState.Disconnected;
             return true;
         }
@@ -782,7 +887,7 @@ namespace Alpha.Contract
                 Revision = _cfg.Revision,
                 Line = _cfg.Line,
                 Generation = _generation,
-                Record = record,
+                Record = record.Clone(),
             };
         }
     }

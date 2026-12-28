@@ -42,18 +42,22 @@ namespace Alpha.Runtime
         {
             public CapturedFrame Frame;
             public RenderTexture Rt;
+            public bool Cancelled;
         }
 
         private readonly List<Pending> _pending = new List<Pending>();
         private readonly Dictionary<string, CapturedFrame> _ready = new Dictionary<string, CapturedFrame>();
         private readonly List<string> _readyOrder = new List<string>();
         private long _frameCounter;
+        private int _inFlight;
 
         public int PendingCount => _pending.Count;
+        public int InFlight => _inFlight;
         public int ReadyCount => _ready.Count;
         public int DroppedPending { get; private set; }
         public int DroppedReady { get; private set; }
         public int FailedReadbacks { get; private set; }
+        public int RejectedBacklog { get; private set; }
         public long RequestedCount { get; private set; }
 
         private RenderTexture _idleTarget;
@@ -70,6 +74,12 @@ namespace Alpha.Runtime
 
         private void OnDestroy()
         {
+            CancelPending();
+            foreach (var p in _pending)
+            {
+                if (p.Rt != null) { p.Rt.Release(); Destroy(p.Rt); p.Rt = null; }
+            }
+            _pending.Clear();
             if (_idleTarget != null)
             {
                 Destroy(_idleTarget);
@@ -79,11 +89,20 @@ namespace Alpha.Runtime
 
         private void OnDisable()
         {
+            // In-flight readbacks are only released in their callback; until then they are
+            // invalidated here so a delayed image can never be published.
+            CancelPending();
+        }
+
+        /// <summary>Invalidates all in-flight captures (pause/stop/disable). Their images are dropped when the callback arrives.</summary>
+        public int CancelPending()
+        {
+            int n = 0;
             foreach (var p in _pending)
             {
-                if (p.Rt != null) { p.Rt.Release(); Destroy(p.Rt); }
+                if (!p.Cancelled) { p.Cancelled = true; n++; }
             }
-            _pending.Clear();
+            return n;
         }
 
         public bool TryRequest(long worldSeq, out string frameId, out string error)
@@ -96,9 +115,13 @@ namespace Alpha.Runtime
             if (pose == null) { error = "no measured pose yet"; return false; }
             if (Width < 16 || Height < 16 || Width > 4096 || Height > 4096) { error = "image size out of range"; return false; }
 
-            while (_pending.Count >= Mathf.Max(1, MaxPending))
+            bool useAsync = SystemInfo.supportsAsyncGPUReadback && !ForceSynchronousReadback;
+            if (useAsync && _inFlight >= Mathf.Max(1, MaxPending))
             {
-                DropOldestPending();
+                // Bounded pipeline: refuse new work instead of letting GPU captures pile up.
+                RejectedBacklog++;
+                error = "frame pipeline full (" + _inFlight + " readbacks in flight)";
+                return false;
             }
 
             _frameCounter++;
@@ -112,7 +135,7 @@ namespace Alpha.Runtime
                 Pose = pose.Clone(),
                 Width = Width,
                 Height = Height,
-                Method = (SystemInfo.supportsAsyncGPUReadback && !ForceSynchronousReadback) ? "async" : "sync",
+                Method = useAsync ? "async" : "sync",
             };
 
             var rt = new RenderTexture(Width, Height, 24, RenderTextureFormat.ARGB32);
@@ -130,10 +153,11 @@ namespace Alpha.Runtime
             EyeCamera.targetTexture = previousTarget;
 
             RequestedCount++;
-            if (frame.Method == "async")
+            if (useAsync)
             {
                 var pending = new Pending { Frame = frame, Rt = rt };
                 _pending.Add(pending);
+                _inFlight++;
                 AsyncGPUReadback.Request(rt, 0, TextureFormat.RGBA32, req => OnReadback(pending, req));
             }
             else
@@ -145,6 +169,7 @@ namespace Alpha.Runtime
                 catch (Exception ex)
                 {
                     frame.Error = "sync readback failed: " + ex.Message;
+                    FailedReadbacks++;
                 }
                 rt.Release();
                 Destroy(rt);
@@ -156,12 +181,19 @@ namespace Alpha.Runtime
         private void OnReadback(Pending pending, AsyncGPUReadbackRequest request)
         {
             _pending.Remove(pending);
+            if (_inFlight > 0) _inFlight--;
             var frame = pending.Frame;
+            bool failed = false;
             try
             {
-                if (request.hasError)
+                if (pending.Cancelled)
                 {
-                    FailedReadbacks++;
+                    // Stale/disabled capture: never publish a delayed image.
+                    DroppedPending++;
+                }
+                else if (request.hasError)
+                {
+                    failed = true;
                     frame.Error = "async readback failed";
                 }
                 else
@@ -172,7 +204,7 @@ namespace Alpha.Runtime
             }
             catch (Exception ex)
             {
-                FailedReadbacks++;
+                failed = true;
                 frame.Error = "readback conversion failed: " + ex.Message;
             }
             finally
@@ -181,14 +213,15 @@ namespace Alpha.Runtime
                 {
                     pending.Rt.Release();
                     Destroy(pending.Rt);
+                    pending.Rt = null;
                 }
             }
-            Publish(frame);
+            if (failed) FailedReadbacks++;
+            if (!pending.Cancelled) Publish(frame);
         }
 
         private void Publish(CapturedFrame frame)
         {
-            if (!frame.Ok) FailedReadbacks++;
             _ready[frame.FrameId] = frame;
             _readyOrder.Add(frame.FrameId);
             while (_readyOrder.Count > Mathf.Max(1, MaxReady))
@@ -197,19 +230,6 @@ namespace Alpha.Runtime
                 _readyOrder.RemoveAt(0);
                 DroppedReady++;
             }
-        }
-
-        private void DropOldestPending()
-        {
-            if (_pending.Count == 0) return;
-            var oldest = _pending[0];
-            _pending.RemoveAt(0);
-            if (oldest.Rt != null)
-            {
-                oldest.Rt.Release();
-                Destroy(oldest.Rt);
-            }
-            DroppedPending++;
         }
 
         public bool TryGetReady(string frameId, out CapturedFrame frame)

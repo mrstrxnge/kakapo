@@ -195,6 +195,7 @@ namespace Alpha.Tests.EditMode
         {
             var f = new Fx();
             f.ConnectReady();
+            f.Tick(0);
             f.Tick(100);
             ContractError derr;
             Assert.IsTrue(f.Gate.Disconnect(out derr), derr.ToString());
@@ -420,7 +421,7 @@ namespace Alpha.Tests.EditMode
             Assert.AreEqual(ProposalDisposition.Rejected, f.Gate.ReceivePropose(changed, out err));
             Assert.AreEqual(ErrorCode.ProtocolConflict, err.Code);
             Assert.IsTrue(f.Gate.Blocked);
-            Assert.AreEqual(GateState.Executing, f.Gate.State);
+            Assert.AreEqual(GateState.Locked, f.Gate.State);
             Assert.AreEqual(ProposalDisposition.Rejected, f.Gate.ReceivePropose(Fx.Propose(obs, Go(1.0)), out err));
             Assert.AreEqual(ErrorCode.ProtocolConflict, err.Code);
         }
@@ -510,7 +511,10 @@ namespace Alpha.Tests.EditMode
 
             // service processed seq 1 but its ack got lost
             var outcome = f.Connect(processed: 1, sim: 200);
-            Assert.AreEqual(0, outcome.Replays.Count);
+            // Lost ACK: the open result is replayed for comparison right in the handshake.
+            Assert.AreEqual(1, outcome.Replays.Count);
+            Assert.AreEqual(MessageKind.Result, outcome.Replays[0].Record.Kind);
+            Assert.AreEqual(1, outcome.Replays[0].Record.Seq);
             f.ReconcileDone();
             Assert.AreEqual(GateState.AwaitingAck, f.Gate.State);
 
@@ -589,13 +593,14 @@ namespace Alpha.Tests.EditMode
         {
             var f = new Fx();
             f.ConnectReady();
+            f.Tick(0);
             f.Tick(100);
             WorldMessage t;
             ContractError err;
             Assert.IsFalse(f.Gate.AppendTick(50, out t, out err));
             Assert.AreEqual(ErrorCode.BadValue, err.Code);
             Assert.IsTrue(f.Gate.AppendTick(100, out t, out err), err.ToString());
-            Assert.AreEqual(1, t.Seq);
+            Assert.AreEqual(2, t.Seq);
             Assert.AreEqual(100, t.FromMs);
         }
 
@@ -769,11 +774,15 @@ namespace Alpha.Tests.EditMode
             AssertAccepted(f, obs2, Go(2.0));
             Assert.IsTrue(f.Gate.Disconnect(out err), err.ToString());
             f.Connect(processed: 0, sim: 0, openOp: obs2.Op);
-            f.ReconcileDone();
-            Assert.AreEqual(GateState.Executing, f.Gate.State);
+            // Reconciliation must not silently resume the old action: finalize it first.
+            ContractError cerr;
+            Assert.IsFalse(f.Gate.ConfirmReconciled(out cerr));
+            Assert.AreEqual(ErrorCode.InvalidState, cerr.Code);
             WorldMessage result;
             Assert.IsTrue(f.Gate.CompleteOperation("aborted", None(), 0, 2, out result, out err), err.ToString());
             Assert.AreEqual(obs2.Op, result.Op);
+            Assert.AreEqual(GateState.Reconciling, f.Gate.State);
+            f.ReconcileDone();
             Assert.AreEqual(GateState.AwaitingAck, f.Gate.State);
         }
 

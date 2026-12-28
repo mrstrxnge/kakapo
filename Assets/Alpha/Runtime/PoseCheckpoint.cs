@@ -64,8 +64,9 @@ namespace Alpha.Runtime
             if (!ReadString(o, "kind", out kind) || kind != "pose_checkpoint") { error = "bad checkpoint kind"; return false; }
             if (!ReadString(o, "world", out world)) { error = "missing world"; return false; }
             if (!ReadString(o, "line", out line)) { error = "missing line"; return false; }
+            if (!Alpha.Contract.MessageParser.IsValidId(world) || !Alpha.Contract.MessageParser.IsValidId(line)) { error = "bad world or line id"; return false; }
             if (!ReadLong(o, "sim_ms", out var simMs) || simMs < 0) { error = "bad sim_ms"; return false; }
-            if (!ReadLong(o, "seq", out var seq)) { error = "bad seq"; return false; }
+            if (!ReadLong(o, "seq", out var seq) || seq < 0) { error = "bad seq"; return false; }
             if (!ReadLong(o, "pose_seq", out var poseSeq) || poseSeq < 0) { error = "bad pose_seq"; return false; }
             if (!ReadDouble(o, "body_yaw_deg", out var bodyYaw)) { error = "bad body_yaw_deg"; return false; }
             if (!ReadDouble(o, "head_yaw_deg", out var headYaw)) { error = "bad head_yaw_deg"; return false; }
@@ -118,6 +119,7 @@ namespace Alpha.Runtime
             if (!o.TryGet(key, out v)) return false;
             var n = v as JsonNumber;
             if (n == null || double.IsNaN(n.Value) || double.IsInfinity(n.Value)) return false;
+            if (Math.Abs(n.Value) > 1e6) return false; // would overflow or lose all meaning as float
             value = n.Value;
             return true;
         }

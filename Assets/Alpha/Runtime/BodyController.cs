@@ -100,6 +100,7 @@ namespace Alpha.Runtime
         private float _targetHeadPitchDeg;
 
         private CommandOutcome _lastOutcome;
+        private bool _outcomeNeedsMeasure;
 
         public bool HasActiveCommand => _active;
         public BodyCommandKind ActiveKind => _active ? _cmd.Kind : BodyCommandKind.None;
@@ -118,6 +119,7 @@ namespace Alpha.Runtime
         {
             error = null;
             if (Rig == null) { error = "body rig missing"; return false; }
+            if (Rig.Controller == null) { error = "body controller requires a CharacterController; direct transform fallback is disabled"; return false; }
             if (_active) { error = "body is already executing " + _cmd.Kind; return false; }
 
             switch (cmd.Kind)
@@ -184,6 +186,18 @@ namespace Alpha.Runtime
             Finish(_achieved >= MinEffectiveChange ? "aborted" : "no_effect", reason);
         }
 
+        /// <summary>
+        /// Called by the world after the step's final pose measurement: the outcome of a command that
+        /// ended during this step refers to the pose measured after physics, not the one before it.
+        /// </summary>
+        public void AfterMeasure(PoseSample pose)
+        {
+            if (!_outcomeNeedsMeasure || pose == null || _lastOutcome == null) return;
+            _lastOutcome.PoseSeq = pose.PoseSeq;
+            _lastOutcome.SimMs = pose.SimMs;
+            _outcomeNeedsMeasure = false;
+        }
+
         /// <summary>One fixed simulation step (only called while the simulation is running).</summary>
         public void Step(float dt, long simMs)
         {
@@ -241,17 +255,10 @@ namespace Alpha.Runtime
             var rigTransform = Rig.transform;
             Vector3 p0 = rigTransform.position;
 
-            if (Rig.Controller != null)
-            {
-                _verticalSpeed -= Gravity * dt;
-                if (Rig.Controller.isGrounded && _verticalSpeed < 0f) _verticalSpeed = -1f;
-                Vector3 motion = forward * stepLen + Vector3.up * (_verticalSpeed * dt);
-                Rig.Controller.Move(motion);
-            }
-            else
-            {
-                rigTransform.position = p0 + forward * stepLen;
-            }
+            _verticalSpeed -= Gravity * dt;
+            if (Rig.Controller.isGrounded && _verticalSpeed < 0f) _verticalSpeed = -1f;
+            Vector3 motion = forward * stepLen + Vector3.up * (_verticalSpeed * dt);
+            Rig.Controller.Move(motion);
 
             Vector3 p1 = rigTransform.position;
             float actual = Vector3.Dot(new Vector3(p1.x - p0.x, 0f, p1.z - p0.z), forward);
@@ -285,6 +292,7 @@ namespace Alpha.Runtime
         private void Finish(string status, string reason)
         {
             _active = false;
+            _outcomeNeedsMeasure = true;
             _lastOutcome = new CommandOutcome
             {
                 Kind = _cmd.Kind,
