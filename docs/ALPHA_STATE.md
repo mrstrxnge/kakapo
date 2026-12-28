@@ -72,7 +72,7 @@ tools/build_player.sh           # macOS-Player mit eingebettetem Build-Stamp
 cd service && python3 -m unittest discover -s tests -v   # Lebensdienst-Kern
 ```
 
-Ergebnisse: EditMode **40/40**, PlayMode **11/11**. Player: `out/player/BlenderMindAlpha.app`
+Ergebnisse: EditMode **40/40**, PlayMode **11/11**. Player: `out/player/Kakapo.app`
 (71 MB, Version 0.0.1, Stamp `37b6ba6`, dirty=false). Ein Starttest des gebauten Players
 (GUI) steht noch aus.
 

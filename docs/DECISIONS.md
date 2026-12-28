@@ -1,12 +1,12 @@
 # Entscheidungslog Alpha 0.0.1
 
-Dieses Papier hält fest, was der Neubau nach `docs/UNITY_ALPHA_HANDOFF.md` (Stand 2, Commit
+Dieses Papier hält fest, was der Neubau **Kakapo** (Alpha 0.0.1) nach `docs/UNITY_ALPHA_HANDOFF.md` (Stand 2, Commit
 `6ddc3477`) konkret entschieden hat. Konkrete Feldnamen und Grenzen sind ein erster gemeinsamer
 Entwurf und durch `docs/contract/` + Tests belegt.
 
 ## Projekt und Umgebung
 
-- **Arbeitsort** `~/Developer/BlenderMindAlpha` — bewusst außerhalb des iCloud-synchronisierten
+- **Arbeitsort** `~/Developer/kakapo` (GitHub `mrstrxnge/kakapo`) — bewusst außerhalb des iCloud-synchronisierten
   Desktops (dataless-Dateien, evtl. Eviction; die Unity-`Library` soll nicht synchronisiert werden).
 - **Clean-Room**: Ausgangspapier ist nur `docs/UNITY_ALPHA_HANDOFF.md`; keine alten Module,
   Karten, Profile, Prompts oder Assets übernommen.

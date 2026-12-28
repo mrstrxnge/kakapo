@@ -1,7 +1,8 @@
-# BlenderMind Alpha 0.0.1
+# Kakapo — Alpha 0.0.1
 
-Neues Unity-Projekt nach `docs/UNITY_ALPHA_HANDOFF.md` (BlenderMind, Commit `6ddc3477`).
+Neues Unity-Projekt nach `docs/UNITY_ALPHA_HANDOFF.md` (Vorgänger: BlenderMind, Commit `6ddc3477`).
 Clean-Room: keine alten Python-Module, Karten, Profile, Prompts oder Assets übernommen.
+Repo: https://github.com/mrstrxnge/kakapo
 
 ## Stand
 
@@ -22,6 +23,6 @@ Entscheidungen und Vertragsdetails: `docs/DECISIONS.md`.
 tools/run_editmode_tests.sh   # Vertrag/Fixtures/Gate, headless (40 Tests)
 tools/run_playmode_tests.sh   # Raum/Physik/Rendering im Editor (11 Tests)
 tools/build_scene.sh          # Assets/Alpha/Scenes/SmallRoom.unity neu erzeugen
-tools/build_player.sh         # out/player/BlenderMindAlpha.app mit Build-Stamp
+tools/build_player.sh         # out/player/Kakapo.app mit Build-Stamp
 cd service && python3 -m unittest discover -s tests -v
 ```

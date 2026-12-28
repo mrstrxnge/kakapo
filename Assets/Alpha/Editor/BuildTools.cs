@@ -17,7 +17,7 @@ namespace Alpha.EditorTools
     public static class BuildTools
     {
         public const string ProductVersion = "0.0.1";
-        public const string OutputPath = "out/player/BlenderMindAlpha.app";
+        public const string OutputPath = "out/player/Kakapo.app";
 
         private static string RunGit(string projectDir, string arguments, out int exitCode)
         {

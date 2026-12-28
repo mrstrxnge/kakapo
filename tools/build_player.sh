@@ -19,5 +19,5 @@ if [ "$C2" -ne 0 ]; then
   grep -E 'error|Error|Exception|BUILD_' "$PLAYER_LOG" | tail -30
   exit 1
 fi
-APP="$ROOT/out/player/BlenderMindAlpha.app"
+APP="$ROOT/out/player/Kakapo.app"
 ls -d "$APP" && du -sh "$APP"
