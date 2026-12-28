@@ -1,0 +1,406 @@
+using System;
+using System.Collections;
+using System.IO;
+using NUnit.Framework;
+using UnityEngine;
+using UnityEngine.TestTools;
+using Alpha.Runtime;
+
+namespace Alpha.Tests.PlayMode
+{
+    /// <summary>
+    /// Phase B acceptance (handoff chapter 15): smallest room, real eye image, interruptible
+    /// movement, pose checkpoint, observer separation. All tests drive real Unity physics and
+    /// the real Metal renderer; no mock renders.
+    /// </summary>
+    public class PhaseBWorldTests
+    {
+        private SmallRoom.Refs _refs;
+        private string _checkpointPath;
+
+        [SetUp]
+        public void SetUp()
+        {
+            Time.timeScale = 1f;
+            _refs = SmallRoom.Build();
+            _checkpointPath = Path.Combine(Application.temporaryCachePath, "alpha_test_" + Guid.NewGuid().ToString("N") + ".json");
+            _refs.World.CheckpointPath = _checkpointPath;
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            Time.timeScale = 1f;
+            if (_refs != null && _refs.Root != null) UnityEngine.Object.DestroyImmediate(_refs.Root);
+            _refs = null;
+            if (!string.IsNullOrEmpty(_checkpointPath) && File.Exists(_checkpointPath)) File.Delete(_checkpointPath);
+        }
+
+        private static bool ByteArraysEqual(byte[] a, byte[] b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a == null || b == null || a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+            return true;
+        }
+
+        private IEnumerator WaitFixed(int steps)
+        {
+            for (int i = 0; i < steps; i++) yield return new WaitForFixedUpdate();
+        }
+
+        private IEnumerator WaitOutcome(BodyCommandKind kind, float timeoutSeconds, Action<CommandOutcome> onDone)
+        {
+            float t = 0f;
+            while (t < timeoutSeconds)
+            {
+                CommandOutcome o;
+                if (_refs.Body.TryTakeOutcome(out o) && o.Kind == kind)
+                {
+                    onDone(o);
+                    yield break;
+                }
+                t += Time.unscaledDeltaTime;
+                yield return null;
+            }
+            Assert.Fail("timeout waiting for outcome of " + kind);
+        }
+
+        private IEnumerator CaptureEye(Action<EyeSensor.CapturedFrame> onDone)
+        {
+            string id, err;
+            Assert.IsTrue(_refs.Eyes.TryRequest(_refs.World.WorldSeq, out id, out err), err);
+            EyeSensor.CapturedFrame frame = null;
+            int guard = 0;
+            while (frame == null && guard < 600)
+            {
+                _refs.Eyes.TryGetReady(id, out frame);
+                guard++;
+                yield return null;
+            }
+            Assert.IsNotNull(frame, "frame " + id + " never became ready");
+            Assert.IsTrue(frame.Ok, frame.Error ?? "frame not ok");
+            onDone(frame);
+        }
+
+        private static Texture2D Decode(byte[] png)
+        {
+            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            Assert.IsTrue(tex.LoadImage(png, false), "png decode failed");
+            return tex;
+        }
+
+        private static int CountMagenta(Texture2D tex)
+        {
+            Color32[] px = tex.GetPixels32();
+            int n = 0;
+            for (int i = 0; i < px.Length; i++)
+            {
+                if (px[i].r > 200 && px[i].b > 200 && px[i].g < 80) n++;
+            }
+            return n;
+        }
+
+        [UnityTest]
+        public IEnumerator Spawn_FeetOnFloor_Grounded_EyeAtConfiguredHeight()
+        {
+            _refs.World.StartSimulation();
+            yield return WaitFixed(3);
+            PoseSample pose = _refs.Rig.LastPose;
+            Assert.IsNotNull(pose);
+            Assert.AreEqual(0f, pose.Feet.y, 0.03f);
+            Assert.AreEqual(_refs.Rig.EyeHeight, pose.EyePosition.y, 0.03f);
+            Assert.IsTrue(_refs.Rig.Controller.isGrounded, "spawn must be on walkable ground");
+            Assert.GreaterOrEqual(pose.PoseSeq, 4); // built + three measured steps
+            Assert.AreEqual(1, _refs.World.WorldSeq >= 0 ? 1 : 0, "start tick gives seq 0");
+        }
+
+        [UnityTest]
+        public IEnumerator Turn90_ChangesPov_AndPovDiffersFromObserverView_PoseAndImageBound()
+        {
+            _refs.World.StartSimulation();
+            yield return WaitFixed(2);
+
+            EyeSensor.CapturedFrame before = null;
+            yield return CaptureEye(f => before = f);
+
+            string startErr;
+            Assert.IsTrue(_refs.Body.TryStart(BodyCommand.Turn(90f), out startErr), startErr);
+            CommandOutcome outcome = null;
+            yield return WaitOutcome(BodyCommandKind.Turn, 6f, o => outcome = o);
+            Assert.AreEqual("applied", outcome.Status);
+            Assert.AreEqual(90f, outcome.Achieved, 1.0f);
+            Assert.AreEqual(90f, _refs.Rig.BodyYawDeg, 0.5f);
+
+            yield return WaitFixed(1);
+            PoseSample expectedPose = _refs.Rig.LastPose;
+            EyeSensor.CapturedFrame after = null;
+            yield return CaptureEye(f => after = f);
+
+            // Pose and image belong to the same capture time.
+            Assert.AreEqual(expectedPose.PoseSeq, after.PoseSeq);
+            Assert.AreEqual(expectedPose.SimMs, after.SimMs);
+            Assert.AreEqual(90f, after.Pose.BodyYawDeg, 0.5f);
+            Assert.AreEqual(expectedPose.EyePosition.x, after.Pose.EyePosition.x, 1e-4f);
+            Assert.AreEqual(expectedPose.EyePosition.z, after.Pose.EyePosition.z, 1e-4f);
+            float angle = Vector3.Angle(after.Pose.EyeRotation * Vector3.forward, expectedPose.EyeRotation * Vector3.forward);
+            Assert.Less(angle, 0.01f, "captured eye rotation must match the measured pose");
+
+            // The rotation changes the eye view.
+            Assert.IsFalse(ByteArraysEqual(before.Png, after.Png), "POV did not change after turning 90 degrees");
+
+            // Observer view is a different view of the same scene.
+            byte[] observerPng = CaptureUtil.RenderCameraPng(_refs.ObserverCamera, 448, 336);
+            Assert.IsFalse(ByteArraysEqual(after.Png, observerPng), "POV is indistinguishable from the observer view");
+        }
+
+        [UnityTest]
+        public IEnumerator Go_MovesMeasuredDistance_RecordsTrail()
+        {
+            _refs.World.StartSimulation();
+            yield return WaitFixed(2);
+            Vector3 start = _refs.Rig.LastPose.Feet;
+
+            string err;
+            Assert.IsTrue(_refs.Body.TryStart(BodyCommand.Go(0.8f), out err), err);
+            CommandOutcome outcome = null;
+            yield return WaitOutcome(BodyCommandKind.Go, 8f, o => outcome = o);
+            Assert.AreEqual("applied", outcome.Status);
+            Assert.AreEqual("reached", outcome.Reason);
+            Assert.AreEqual(0.8f, outcome.Achieved, 0.05f);
+
+            Vector3 end = _refs.Rig.LastPose.Feet;
+            Assert.AreEqual(start.z + 0.8f, end.z, 0.08f);
+            Assert.AreEqual(start.x, end.x, 0.05f);
+            Assert.AreEqual(0.8f, _refs.Trail.WalkedDistance, 0.08f);
+            Assert.GreaterOrEqual(_refs.Trail.Points.Count, 40);
+        }
+
+        [UnityTest]
+        public IEnumerator Stop_MidWalk_SavesReachedPose_CheckpointRestoresIt_NoGoal()
+        {
+            _refs.World.StartSimulation();
+            yield return WaitFixed(2);
+            Vector3 spawn = _refs.Rig.LastPose.Feet;
+
+            string err;
+            Assert.IsTrue(_refs.Body.TryStart(BodyCommand.Go(2.0f), out err), err);
+            int guard = 0;
+            while (_refs.Rig.transform.position.z < spawn.z + 0.40f && guard < 600)
+            {
+                guard++;
+                yield return new WaitForFixedUpdate();
+            }
+            Assert.Less(_refs.Rig.transform.position.z, spawn.z + 0.9f, "walked past the intended stop point");
+
+            string path = _refs.World.Stop();
+            Assert.IsTrue(_refs.World.Stopped);
+            Assert.AreEqual(_checkpointPath, path);
+
+            CommandOutcome outcome;
+            Assert.IsTrue(_refs.Body.TryTakeOutcome(out outcome), "stop must close the running command with an outcome");
+            Assert.AreEqual("aborted", outcome.Status);
+            Assert.AreEqual("stop", outcome.Reason);
+            Assert.Greater(outcome.Achieved, 0.3f);
+            Assert.Less(outcome.Achieved, 0.95f);
+
+            Vector3 reached = _refs.Rig.LastPose.Feet;
+            Assert.Less(reached.z, spawn.z + 1.5f, "stop must not jump to the requested target");
+            long poseSeq = _refs.Rig.LastPose.PoseSeq;
+            long simMs = _refs.World.Clock.SimMs;
+            long seq = _refs.World.WorldSeq;
+
+            // Frozen after stop.
+            yield return WaitFixed(5);
+            Assert.AreEqual(simMs, _refs.World.Clock.SimMs);
+            Assert.AreEqual(reached.z, _refs.Rig.LastPose.Feet.z, 1e-4f);
+            Assert.AreEqual(poseSeq, _refs.Rig.LastPose.PoseSeq);
+
+            // Checkpoint content: measured pose only, no goal/target.
+            Assert.IsTrue(File.Exists(_checkpointPath));
+            string json = File.ReadAllText(_checkpointPath);
+            PoseCheckpoint cp;
+            string perr;
+            Assert.IsTrue(PoseCheckpoint.TryParse(json, out cp, out perr), perr);
+            Assert.AreEqual(reached.x, cp.Feet.x, 1e-3f);
+            Assert.AreEqual(reached.z, cp.Feet.z, 1e-3f);
+            Assert.AreEqual(poseSeq, cp.PoseSeq);
+            Assert.AreEqual(simMs, cp.SimMs);
+            Assert.AreEqual(seq, cp.Seq);
+            StringAssert.DoesNotContain("goal", json.ToLowerInvariant());
+            StringAssert.DoesNotContain("target", json.ToLowerInvariant());
+            StringAssert.DoesNotContain("distance", json.ToLowerInvariant());
+
+            // Perturb, then restore the checkpoint: the reached pose comes back.
+            _refs.Rig.PlaceAt(new Vector3(1.2f, 0f, 1.0f), 35f);
+            _refs.Rig.Measure(_refs.World.Clock.SimMs);
+            Assert.AreNotEqual(reached.z, _refs.Rig.LastPose.Feet.z);
+
+            string lerr;
+            Assert.IsTrue(_refs.World.LoadCheckpoint(out lerr), lerr);
+            Assert.AreEqual(reached.x, _refs.Rig.LastPose.Feet.x, 1e-3f);
+            Assert.AreEqual(reached.z, _refs.Rig.LastPose.Feet.z, 1e-3f);
+            Assert.AreEqual(poseSeq, _refs.Rig.LastPose.PoseSeq);
+            Assert.AreEqual(simMs, _refs.World.Clock.SimMs);
+            Assert.AreEqual(seq, _refs.World.WorldSeq);
+        }
+
+        [UnityTest]
+        public IEnumerator Pause_FreezesSimPoseAndPov_AndInterruptedCommandDoesNotResume()
+        {
+            _refs.World.StartSimulation();
+            yield return WaitFixed(2);
+
+            string err;
+            Assert.IsTrue(_refs.Body.TryStart(BodyCommand.Turn(90f), out err), err);
+            yield return WaitFixed(5);
+            _refs.World.Pause();
+
+            long pSim = _refs.World.Clock.SimMs;
+            long pSeq = _refs.Rig.LastPose.PoseSeq;
+            float yaw = _refs.Rig.BodyYawDeg;
+
+            CommandOutcome pausedOutcome;
+            Assert.IsTrue(_refs.Body.TryTakeOutcome(out pausedOutcome));
+            Assert.AreEqual("pause", pausedOutcome.Reason);
+            Assert.AreEqual("aborted", pausedOutcome.Status);
+            Assert.Greater(pausedOutcome.Achieved, 0.5f);
+            Assert.Less(pausedOutcome.Achieved, 90f);
+            Assert.IsFalse(_refs.Body.HasActiveCommand);
+
+            EyeSensor.CapturedFrame f1 = null;
+            yield return CaptureEye(f => f1 = f);
+            yield return WaitFixed(10);
+            Assert.AreEqual(pSim, _refs.World.Clock.SimMs);
+            Assert.AreEqual(pSeq, _refs.Rig.LastPose.PoseSeq);
+            Assert.AreEqual(yaw, _refs.Rig.BodyYawDeg, 1e-4f);
+
+            EyeSensor.CapturedFrame f2 = null;
+            yield return CaptureEye(f => f2 = f);
+            Assert.IsTrue(ByteArraysEqual(f1.Png, f2.Png), "POV changed while paused");
+            Assert.AreEqual(f1.SimMs, f2.SimMs);
+            Assert.AreEqual(f1.PoseSeq, f2.PoseSeq);
+
+            _refs.World.ResumeFromPause();
+            yield return WaitFixed(3);
+            Assert.Greater(_refs.World.Clock.SimMs, pSim);
+            Assert.IsFalse(_refs.Body.HasActiveCommand, "an interrupted command must not resume after pause");
+            Assert.AreEqual(yaw, _refs.Rig.BodyYawDeg, 1e-4f);
+        }
+
+        [UnityTest]
+        public IEnumerator DebugMarker_NeverInPov_ButVisibleToObserver()
+        {
+            _refs.World.StartSimulation();
+            yield return WaitFixed(2);
+            _refs.World.Pause();
+
+            EyeSensor.CapturedFrame frame = null;
+            yield return CaptureEye(f => frame = f);
+            byte[] observerPng = CaptureUtil.RenderCameraPng(_refs.ObserverCamera, 448, 336);
+
+            Texture2D eyeTex = Decode(frame.Png);
+            Texture2D obsTex = Decode(observerPng);
+            try
+            {
+                Assert.AreEqual(0, CountMagenta(eyeTex), "debug marker leaked into the POV");
+                Assert.Greater(CountMagenta(obsTex), 10, "debug marker is not visible to the observer; the check would not be meaningful");
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(eyeTex);
+                UnityEngine.Object.DestroyImmediate(obsTex);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator ObserverMovement_DoesNotChangePov_OrSimulation()
+        {
+            _refs.World.StartSimulation();
+            yield return WaitFixed(2);
+            _refs.World.Pause();
+
+            EyeSensor.CapturedFrame a = null;
+            yield return CaptureEye(f => a = f);
+
+            Transform obs = _refs.ObserverCamera.transform;
+            obs.position = new Vector3(-2.4f, 1.9f, -2.2f);
+            obs.rotation = Quaternion.LookRotation(new Vector3(0.3f, 0.9f, 1.6f) - obs.position);
+
+            EyeSensor.CapturedFrame b = null;
+            yield return CaptureEye(f => b = f);
+            Assert.IsTrue(ByteArraysEqual(a.Png, b.Png), "observer movement changed the POV");
+            Assert.AreEqual(a.SimMs, b.SimMs);
+            Assert.AreEqual(a.PoseSeq, b.PoseSeq);
+        }
+
+        [UnityTest]
+        public IEnumerator ThinWall_BlocksWalk_ReportsMeasuredDistance_ThenNewDirectionWorks()
+        {
+            SmallRoom.MakeBox(_refs.Root.transform, "TestThinWall", new Vector3(0f, 1.0f, -0.55f), new Vector3(2.4f, 2.0f, 0.02f), new Color(0.9f, 0.9f, 0.9f), 0);
+
+            _refs.World.StartSimulation();
+            yield return WaitFixed(2);
+
+            string err;
+            Assert.IsTrue(_refs.Body.TryStart(BodyCommand.Go(2.0f), out err), err);
+            CommandOutcome o = null;
+            yield return WaitOutcome(BodyCommandKind.Go, 10f, x => o = x);
+            Assert.AreEqual("aborted", o.Status);
+            Assert.AreEqual("blocked", o.Reason);
+            Assert.Greater(o.Achieved, 0.5f);
+            Assert.Less(o.Achieved, 1.3f);
+            float zAfterBlock = _refs.Rig.LastPose.Feet.z;
+            Assert.Less(zAfterBlock, -0.7f, "the body passed through the thin wall");
+
+            Assert.IsTrue(_refs.Body.TryStart(BodyCommand.Turn(-90f), out err), err);
+            CommandOutcome turn = null;
+            yield return WaitOutcome(BodyCommandKind.Turn, 6f, x => turn = x);
+            Assert.AreEqual("applied", turn.Status);
+
+            Assert.IsTrue(_refs.Body.TryStart(BodyCommand.Go(0.3f), out err), err);
+            CommandOutcome go2 = null;
+            yield return WaitOutcome(BodyCommandKind.Go, 6f, x => go2 = x);
+            Assert.AreEqual("applied", go2.Status);
+            Assert.AreEqual(0.3f, go2.Achieved, 0.05f);
+            Assert.AreEqual(zAfterBlock, _refs.Rig.LastPose.Feet.z, 0.06f);
+            Assert.AreEqual(-0.3f, _refs.Rig.LastPose.Feet.x, 0.07f);
+        }
+
+        [UnityTest]
+        public IEnumerator AsyncAndSyncReadback_Agree_OnFrozenPose()
+        {
+            if (!SystemInfo.supportsAsyncGPUReadback) Assert.Ignore("async GPU readback not supported on this platform");
+            _refs.World.StartSimulation();
+            yield return WaitFixed(2);
+            _refs.World.Pause();
+
+            _refs.Eyes.ForceSynchronousReadback = false;
+            EyeSensor.CapturedFrame asyncFrame = null;
+            yield return CaptureEye(f => asyncFrame = f);
+
+            _refs.Eyes.ForceSynchronousReadback = true;
+            EyeSensor.CapturedFrame syncFrame = null;
+            yield return CaptureEye(f => syncFrame = f);
+
+            Assert.AreEqual("async", asyncFrame.Method);
+            Assert.AreEqual("sync", syncFrame.Method);
+            Assert.IsTrue(ByteArraysEqual(asyncFrame.Png, syncFrame.Png), "async and sync readback images differ (row order or format)");
+        }
+
+        [UnityTest]
+        public IEnumerator BoundedBuffers_DropStalePendingFrames()
+        {
+            _refs.World.StartSimulation();
+            yield return WaitFixed(2);
+            _refs.World.Pause();
+
+            string id1, id2, id3, err;
+            Assert.IsTrue(_refs.Eyes.TryRequest(_refs.World.WorldSeq, out id1, out err), err);
+            Assert.IsTrue(_refs.Eyes.TryRequest(_refs.World.WorldSeq, out id2, out err), err);
+            Assert.IsTrue(_refs.Eyes.TryRequest(_refs.World.WorldSeq, out id3, out err), err);
+            Assert.GreaterOrEqual(_refs.Eyes.DroppedPending, 1, "a bounded buffer must drop stale pending frames");
+            Assert.LessOrEqual(_refs.Eyes.PendingCount, _refs.Eyes.MaxPending);
+        }
+    }
+}

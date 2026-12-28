@@ -1,0 +1,191 @@
+{
+  "version": 1,
+  "valid": [
+    {
+      "file": "examples/observe.json",
+      "type": "observe"
+    },
+    {
+      "file": "examples/propose_interagieren.json",
+      "type": "propose"
+    },
+    {
+      "file": "examples/propose_schauen.json",
+      "type": "propose"
+    },
+    {
+      "file": "examples/propose_drehen.json",
+      "type": "propose"
+    },
+    {
+      "file": "examples/propose_gehen.json",
+      "type": "propose"
+    },
+    {
+      "file": "examples/result.json",
+      "type": "result"
+    },
+    {
+      "file": "examples/progress.json",
+      "type": "progress"
+    },
+    {
+      "file": "examples/tick.json",
+      "type": "tick"
+    },
+    {
+      "file": "examples/ack.json",
+      "type": "ack"
+    },
+    {
+      "file": "examples/reconcile.json",
+      "type": "reconcile"
+    },
+    {
+      "file": "examples/reconcile_no_op.json",
+      "type": "reconcile"
+    },
+    {
+      "file": "examples/replay.json",
+      "type": "replay"
+    },
+    {
+      "file": "examples/ack_after_replay.json",
+      "type": "ack"
+    }
+  ],
+  "invalid": [
+    {
+      "file": "invalid/dup_key.json",
+      "error": "DuplicateKey"
+    },
+    {
+      "file": "invalid/nonfinite.json",
+      "error": "NonFiniteNumber"
+    },
+    {
+      "file": "invalid/unknown_version.json",
+      "error": "UnknownVersion"
+    },
+    {
+      "file": "invalid/unknown_type.json",
+      "error": "UnknownType"
+    },
+    {
+      "file": "invalid/unknown_field.json",
+      "error": "UnknownField"
+    },
+    {
+      "file": "invalid/missing_field.json",
+      "error": "MissingField"
+    },
+    {
+      "file": "invalid/missing_v.json",
+      "error": "MissingField"
+    },
+    {
+      "file": "invalid/wrong_type.json",
+      "error": "WrongType"
+    },
+    {
+      "file": "invalid/float_generation.json",
+      "error": "WrongType"
+    },
+    {
+      "file": "invalid/range_gehen.json",
+      "error": "BadValue"
+    },
+    {
+      "file": "invalid/range_schauen.json",
+      "error": "BadValue"
+    },
+    {
+      "file": "invalid/zero_schauen.json",
+      "error": "BadValue"
+    },
+    {
+      "file": "invalid/zero_drehen.json",
+      "error": "BadValue"
+    },
+    {
+      "file": "invalid/action_unknown_field.json",
+      "error": "UnknownField"
+    },
+    {
+      "file": "invalid/action_contradiction.json",
+      "error": "UnknownField"
+    },
+    {
+      "file": "invalid/action_unknown_kind.json",
+      "error": "BadValue"
+    },
+    {
+      "file": "invalid/bad_status.json",
+      "error": "BadValue"
+    },
+    {
+      "file": "invalid/base_seq_ge_seq.json",
+      "error": "BadValue"
+    },
+    {
+      "file": "invalid/from_gt_sim.json",
+      "error": "BadValue"
+    },
+    {
+      "file": "invalid/replay_propose.json",
+      "error": "BadValue"
+    },
+    {
+      "file": "invalid/replay_binding.json",
+      "error": "BindingMismatch"
+    },
+    {
+      "file": "invalid/malformed_truncated.json",
+      "error": "MalformedJson"
+    },
+    {
+      "file": "invalid/malformed_comment.json",
+      "error": "MalformedJson"
+    },
+    {
+      "file": "invalid/malformed_leading_zero.json",
+      "error": "MalformedJson"
+    },
+    {
+      "file": "invalid/malformed_trailing.json",
+      "error": "MalformedJson"
+    },
+    {
+      "file": "invalid/malformed_empty.json",
+      "error": "MalformedJson"
+    },
+    {
+      "file": "invalid/malformed_array_root.json",
+      "error": "MalformedJson"
+    },
+    {
+      "file": "invalid/id_too_long.json",
+      "error": "BadValue"
+    },
+    {
+      "file": "invalid/id_bad_chars.json",
+      "error": "BadValue"
+    },
+    {
+      "file": "invalid/remaining_zero.json",
+      "error": "BadValue"
+    },
+    {
+      "file": "invalid/image_format_bmp.json",
+      "error": "BadValue"
+    },
+    {
+      "file": "invalid/image_too_small.json",
+      "error": "BadValue"
+    },
+    {
+      "file": "invalid/sensed_unknown_field.json",
+      "error": "UnknownField"
+    }
+  ]
+}

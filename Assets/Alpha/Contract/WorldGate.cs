@@ -1,0 +1,789 @@
+using System;
+using System.Collections.Generic;
+using System.Security.Cryptography;
+
+namespace Alpha.Contract
+{
+    public interface IGateClock
+    {
+        long NowMs { get; }
+    }
+
+    public sealed class VirtualClock : IGateClock
+    {
+        public long NowMs { get; private set; }
+        public void Advance(long ms)
+        {
+            if (ms < 0) throw new ArgumentOutOfRangeException(nameof(ms));
+            NowMs += ms;
+        }
+        public void Set(long ms)
+        {
+            if (ms < 0) throw new ArgumentOutOfRangeException(nameof(ms));
+            NowMs = ms;
+        }
+    }
+
+    public enum GateState
+    {
+        Disconnected,
+        Reconciling,
+        Ready,
+        AwaitingChoice,
+        Executing,
+        AwaitingAck,
+        Paused,
+        Stopped,
+    }
+
+    public enum ProposalDisposition
+    {
+        Rejected,
+        Accepted,
+        Duplicate,
+    }
+
+    public enum WindowCloseReason
+    {
+        Timeout,
+        ClosedWithoutProposal,
+        Paused,
+        Stopped,
+        Disconnected,
+    }
+
+    public sealed class GateConfig
+    {
+        public string World = "w1";
+        public string Revision = "r1";
+        public string Line = "b1";
+        public string ProfileKey = "p1";
+        public long ChoiceBudgetMs = 8000;
+        /// <summary>Optional deterministic factories for tests; default uses random session ids and o1,o2,...</summary>
+        public Func<string> SessionIdFactory;
+        public Func<string> OpIdFactory;
+    }
+
+    public sealed class CaptureSnapshot
+    {
+        public string Frame;
+        public long PoseSeq;
+        public long Seq;
+        public long SimMs;
+        public int ImageWidth = 448;
+        public int ImageHeight = 336;
+    }
+
+    /// <summary>Handshake facts supplied by the life service (out-of-band of the JSON channel).</summary>
+    public sealed class HandshakeOffer
+    {
+        public int Version = 1;
+        public string World, Revision, Line, ProfileKey;
+        public long ServiceProcessedSeq = -1; // -1 = no world event processed yet
+        public long ServiceSimMs;             // committed sim time at processed seq
+        public string ServiceOpenOp;          // op proposed without result, or null
+        public bool ServicePaused;
+    }
+
+    public sealed class ConnectOutcome
+    {
+        public bool Accepted;
+        public string Session;
+        public long Generation;
+        public readonly List<WorldMessage> Replays = new List<WorldMessage>();
+        public ContractError? Error;
+    }
+
+    public sealed class WindowClosedInfo
+    {
+        public string Op;
+        public WindowCloseReason Reason;
+    }
+
+    /// <summary>
+    /// Unity side of the minimal world/service contract (handoff chapter 9).
+    /// Pure state machine: no Unity types, clock injected, journal in memory.
+    /// The world runtime persists what this gate records; the gate assigns seq/sim_ms.
+    /// </summary>
+    public sealed class WorldGate
+    {
+        private sealed class Window
+        {
+            public string Op;
+            public long BaseSeq;
+            public string Frame;
+            public long PoseSeq;
+            public long Generation;
+            public long DeadlineMs;
+            public bool ProposalAccepted;
+            public ActionSpec AcceptedAction;
+            public bool Completed;
+        }
+
+        private readonly GateConfig _cfg;
+        private readonly IGateClock _clock;
+        private readonly List<WorldMessage> _journal = new List<WorldMessage>();
+        private readonly HashSet<string> _reservedOps = new HashSet<string>();
+
+        private GateState _state = GateState.Disconnected;
+        private string _session;
+        private long _generation;
+        private bool _paused;
+        private bool _resumeRequested;
+        private bool _blocked;
+        private bool _protocolLocked;
+        private long _lastSimMs;
+        private long _opCounter;
+        private int _sessionCounter;
+        private Window _window;
+        private WorldMessage _pendingResult;
+
+        public WorldGate(GateConfig config, IGateClock clock)
+        {
+            if (config == null) throw new ArgumentNullException(nameof(config));
+            _cfg = config;
+            _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+        }
+
+        public GateConfig Config => _cfg;
+        public GateState State => _state;
+        public bool Blocked => _blocked || _protocolLocked;
+        public string Session => _session;
+        public long Generation => _generation;
+        public long LastSeq => _journal.Count - 1;
+        public long LastSimMs => _lastSimMs;
+        public string OpenOp => _window != null ? _window.Op : null;
+        public bool HasPendingResult => _pendingResult != null;
+        public WorldMessage PendingResult => _pendingResult;
+        public IReadOnlyList<WorldMessage> Journal => _journal;
+        public bool IsPaused => _paused;
+
+        private static ContractError Fail(ErrorCode code, string detail)
+        {
+            return new ContractError(code, detail);
+        }
+
+        // ------------------------------------------------------------------ connect / reconcile
+
+        public bool Connect(HandshakeOffer offer, out ConnectOutcome outcome)
+        {
+            outcome = new ConnectOutcome();
+            if (_state != GateState.Disconnected)
+            {
+                outcome.Error = Fail(ErrorCode.InvalidState, "connect requires Disconnected, was " + _state);
+                return false;
+            }
+            _protocolLocked = false;
+            _blocked = false;
+            _resumeRequested = false;
+
+            if (offer == null) { outcome.Error = Fail(ErrorCode.BadValue, "missing offer"); return false; }
+            if (offer.Version != MessageParser.Version)
+            {
+                outcome.Error = Fail(ErrorCode.UnknownVersion, "protocol version " + offer.Version);
+                return false;
+            }
+            if (!MessageParser.IsValidId(offer.World) || !MessageParser.IsValidId(offer.Revision) ||
+                !MessageParser.IsValidId(offer.Line) || string.IsNullOrEmpty(offer.ProfileKey))
+            {
+                outcome.Error = Fail(ErrorCode.BadValue, "invalid handshake identifiers");
+                return false;
+            }
+            if (offer.World != _cfg.World || offer.Revision != _cfg.Revision || offer.Line != _cfg.Line)
+            {
+                outcome.Error = Fail(ErrorCode.BindingMismatch, "handshake binding differs from world");
+                return false;
+            }
+            if (offer.ProfileKey != _cfg.ProfileKey)
+            {
+                outcome.Error = Fail(ErrorCode.BindingMismatch, "handshake profile differs from line owner");
+                return false;
+            }
+
+            _session = NextSessionId();
+            _generation = 1;
+
+            if (offer.ServiceOpenOp != null)
+            {
+                bool known = _reservedOps.Contains(offer.ServiceOpenOp) || FindOpInJournal(offer.ServiceOpenOp);
+                if (!known)
+                {
+                    _state = GateState.Reconciling;
+                    _blocked = true;
+                    outcome.Error = Fail(ErrorCode.ReconcileConflict, "service reports unknown open op '" + offer.ServiceOpenOp + "'");
+                    return false;
+                }
+            }
+
+            if (offer.ServiceProcessedSeq < -1 || offer.ServiceProcessedSeq > LastSeq)
+            {
+                _state = GateState.Reconciling;
+                _blocked = true;
+                outcome.Error = Fail(ErrorCode.ReconcileConflict, "service processed seq " + offer.ServiceProcessedSeq + " outside [-1," + LastSeq + "]");
+                return false;
+            }
+
+            long expectedSim = offer.ServiceProcessedSeq >= 0 ? _journal[(int)offer.ServiceProcessedSeq].SimMs : 0;
+            if (offer.ServiceSimMs != expectedSim)
+            {
+                _state = GateState.Reconciling;
+                _blocked = true;
+                outcome.Error = Fail(ErrorCode.ReconcileConflict, "service sim time " + offer.ServiceSimMs + " differs from world " + expectedSim);
+                return false;
+            }
+
+            _state = GateState.Reconciling;
+            outcome.Accepted = true;
+            outcome.Session = _session;
+            outcome.Generation = _generation;
+            for (long seq = offer.ServiceProcessedSeq + 1; seq <= LastSeq; seq++)
+            {
+                if (seq < 0) continue;
+                outcome.Replays.Add(MakeReplay(_journal[(int)seq]));
+            }
+            return true;
+        }
+
+        public bool ConfirmReconciled(out ContractError error)
+        {
+            error = default;
+            if (_state != GateState.Reconciling) { error = Fail(ErrorCode.InvalidState, "confirm requires Reconciling, was " + _state); return false; }
+            if (_blocked || _protocolLocked) { error = Fail(ErrorCode.ReconcileConflict, "reconciliation blocked"); return false; }
+
+            if (_resumeRequested)
+            {
+                _paused = false;
+                _resumeRequested = false;
+            }
+
+            if (_window != null && _window.ProposalAccepted && !_window.Completed)
+                _state = GateState.Executing;
+            else if (_pendingResult != null)
+                _state = _paused ? GateState.Paused : GateState.AwaitingAck;
+            else
+                _state = _paused ? GateState.Paused : GateState.Ready;
+            return true;
+        }
+
+        private bool FindOpInJournal(string op)
+        {
+            for (int i = 0; i < _journal.Count; i++)
+            {
+                if (_journal[i].Op == op && _journal[i].Kind != MessageKind.Tick) return true;
+            }
+            return false;
+        }
+
+        // ------------------------------------------------------------------ decision window
+
+        public bool OpenWindow(CaptureSnapshot snapshot, long remainingMs, out WorldMessage observe, out ContractError error)
+        {
+            observe = null;
+            error = default;
+            if (_state != GateState.Ready)
+            {
+                error = Fail(ErrorCode.InvalidState, "open window requires Ready, was " + _state);
+                return false;
+            }
+            if (snapshot == null) { error = Fail(ErrorCode.BadValue, "missing capture snapshot"); return false; }
+            if (!MessageParser.IsValidId(snapshot.Frame)) { error = Fail(ErrorCode.BadValue, "invalid frame id"); return false; }
+            if (snapshot.PoseSeq < 0) { error = Fail(ErrorCode.BadValue, "invalid pose_seq"); return false; }
+            if (snapshot.Seq != LastSeq) { error = Fail(ErrorCode.BadValue, "observe.seq must equal last persisted seq " + LastSeq + ", got " + snapshot.Seq); return false; }
+            if (LastSeq < 0) { error = Fail(ErrorCode.BadValue, "line needs a persisted start event before first observe"); return false; }
+            if (snapshot.SimMs < _lastSimMs) { error = Fail(ErrorCode.BadValue, "capture sim time precedes last persisted time"); return false; }
+            if (remainingMs < ContractLimits.MinRemainingMs || remainingMs > ContractLimits.MaxRemainingMs)
+            {
+                error = Fail(ErrorCode.BadValue, "remaining_ms out of range");
+                return false;
+            }
+            if (snapshot.ImageWidth < ContractLimits.MinImageSide || snapshot.ImageWidth > ContractLimits.MaxImageSide ||
+                snapshot.ImageHeight < ContractLimits.MinImageSide || snapshot.ImageHeight > ContractLimits.MaxImageSide)
+            {
+                error = Fail(ErrorCode.BadValue, "image size out of range");
+                return false;
+            }
+
+            _opCounter++;
+            string op = _cfg.OpIdFactory != null ? _cfg.OpIdFactory() : "o" + _opCounter;
+            if (!MessageParser.IsValidId(op)) { error = Fail(ErrorCode.BadValue, "invalid op id"); return false; }
+            if (!_reservedOps.Add(op)) { error = Fail(ErrorCode.BadValue, "op id '" + op + "' was already reserved in this line"); return false; }
+
+            _window = new Window
+            {
+                Op = op,
+                BaseSeq = snapshot.Seq,
+                Frame = snapshot.Frame,
+                PoseSeq = snapshot.PoseSeq,
+                Generation = _generation,
+                DeadlineMs = _clock.NowMs + remainingMs,
+            };
+
+            observe = new WorldMessage
+            {
+                Kind = MessageKind.Observe,
+                Session = _session,
+                World = _cfg.World,
+                Revision = _cfg.Revision,
+                Line = _cfg.Line,
+                Generation = _generation,
+                Seq = snapshot.Seq,
+                Frame = snapshot.Frame,
+                PoseSeq = snapshot.PoseSeq,
+                Op = op,
+                SimMs = snapshot.SimMs,
+                RemainingMs = remainingMs,
+                Image = new ImageInfo { Format = "png", Width = snapshot.ImageWidth, Height = snapshot.ImageHeight },
+            };
+            _state = GateState.AwaitingChoice;
+            return true;
+        }
+
+        public bool Poll(out WindowClosedInfo closed)
+        {
+            closed = null;
+            if (_state == GateState.AwaitingChoice && _window != null && !_window.ProposalAccepted && _clock.NowMs > _window.DeadlineMs)
+            {
+                closed = new WindowClosedInfo { Op = _window.Op, Reason = WindowCloseReason.Timeout };
+                _window = null;
+                _state = GateState.Ready;
+                return true;
+            }
+            return false;
+        }
+
+        public ProposalDisposition ReceivePropose(WorldMessage proposal, out ContractError error)
+        {
+            error = default;
+            if (proposal == null || proposal.Kind != MessageKind.Propose)
+            {
+                error = Fail(ErrorCode.WrongType, "expected a propose message");
+                return ProposalDisposition.Rejected;
+            }
+            if (_state == GateState.Disconnected || _session == null || proposal.Session != _session)
+            {
+                error = Fail(ErrorCode.StaleSession, "proposal belongs to another or a closed session");
+                return ProposalDisposition.Rejected;
+            }
+            if (proposal.World != _cfg.World || proposal.Revision != _cfg.Revision || proposal.Line != _cfg.Line)
+            {
+                error = Fail(ErrorCode.BindingMismatch, "proposal binding differs from world");
+                return ProposalDisposition.Rejected;
+            }
+            if (_protocolLocked)
+            {
+                error = Fail(ErrorCode.ProtocolConflict, "protocol locked after conflict");
+                return ProposalDisposition.Rejected;
+            }
+            if (_state == GateState.Stopped)
+            {
+                error = Fail(ErrorCode.InvalidState, "session stopped");
+                return ProposalDisposition.Rejected;
+            }
+            if (proposal.Generation != _generation)
+            {
+                error = Fail(ErrorCode.StaleGeneration, "generation " + proposal.Generation + " != " + _generation);
+                return ProposalDisposition.Rejected;
+            }
+            if (_paused || _state == GateState.Paused)
+            {
+                error = Fail(ErrorCode.InvalidState, "world is paused");
+                return ProposalDisposition.Rejected;
+            }
+            if (_state == GateState.Disconnected || _state == GateState.Reconciling)
+            {
+                error = Fail(ErrorCode.InvalidState, "world is " + _state);
+                return ProposalDisposition.Rejected;
+            }
+            if (_window == null)
+            {
+                error = Fail(ErrorCode.StaleWindow, "no open decision window");
+                return ProposalDisposition.Rejected;
+            }
+
+            bool sameOp = proposal.Op == _window.Op;
+            bool sameBinding = proposal.Frame == _window.Frame && proposal.PoseSeq == _window.PoseSeq && proposal.BaseSeq == _window.BaseSeq;
+
+            if (_window.ProposalAccepted)
+            {
+                if (sameOp)
+                {
+                    if (!sameBinding || proposal.Action == null || !proposal.Action.SameAs(_window.AcceptedAction))
+                    {
+                        _protocolLocked = true;
+                        error = Fail(ErrorCode.ProtocolConflict, "same op with different content");
+                        return ProposalDisposition.Rejected;
+                    }
+                    return ProposalDisposition.Duplicate;
+                }
+                error = Fail(ErrorCode.StaleWindow, "window already executing op " + _window.Op);
+                return ProposalDisposition.Rejected;
+            }
+
+            // window is AwaitingChoice here (accepted window implies Executing / pending ack / paused / stopped, handled above/after)
+            if (_state != GateState.AwaitingChoice)
+            {
+                error = Fail(ErrorCode.InvalidState, "world is " + _state);
+                return ProposalDisposition.Rejected;
+            }
+            if (_clock.NowMs > _window.DeadlineMs)
+            {
+                _window = null;
+                _state = GateState.Ready;
+                error = Fail(ErrorCode.DeadlineExpired, "proposal arrived after window deadline");
+                return ProposalDisposition.Rejected;
+            }
+            if (!sameOp)
+            {
+                error = Fail(ErrorCode.StaleWindow, "proposal op " + proposal.Op + " is not the open window " + _window.Op);
+                return ProposalDisposition.Rejected;
+            }
+            if (!sameBinding)
+            {
+                error = Fail(ErrorCode.StaleWindow, "proposal binding differs from the captured frame");
+                return ProposalDisposition.Rejected;
+            }
+            if (proposal.Action == null)
+            {
+                error = Fail(ErrorCode.BadValue, "proposal has no action");
+                return ProposalDisposition.Rejected;
+            }
+
+            _window.ProposalAccepted = true;
+            _window.AcceptedAction = proposal.Action.Clone();
+            _state = GateState.Executing;
+            return ProposalDisposition.Accepted;
+        }
+
+        public bool CloseWindowWithoutProposal(out ContractError error)
+        {
+            error = default;
+            if (_state != GateState.AwaitingChoice || _window == null)
+            {
+                error = Fail(ErrorCode.InvalidState, "close requires AwaitingChoice, was " + _state);
+                return false;
+            }
+            _window = null;
+            _state = GateState.Ready;
+            return true;
+        }
+
+        // ------------------------------------------------------------------ world events
+
+        public bool AppendTick(long simMs, out WorldMessage tick, out ContractError error)
+        {
+            tick = null;
+            error = default;
+            if (_state != GateState.Ready && _state != GateState.AwaitingChoice &&
+                _state != GateState.Executing && _state != GateState.AwaitingAck)
+            {
+                error = Fail(ErrorCode.InvalidState, "no simulation time advances while " + _state);
+                return false;
+            }
+            if (simMs < _lastSimMs)
+            {
+                error = Fail(ErrorCode.BadValue, "sim_ms must not decrease (" + simMs + " < " + _lastSimMs + ")");
+                return false;
+            }
+            tick = new WorldMessage
+            {
+                Kind = MessageKind.Tick,
+                Session = _session,
+                World = _cfg.World,
+                Revision = _cfg.Revision,
+                Line = _cfg.Line,
+                Generation = _generation,
+                Seq = _journal.Count,
+                SimMs = simMs,
+                FromMs = _lastSimMs,
+            };
+            _journal.Add(tick);
+            _lastSimMs = simMs;
+            return true;
+        }
+
+        public bool AppendProgress(CaptureSnapshot pose, Sensed sensed, long simMs, out WorldMessage progress, out ContractError error)
+        {
+            progress = null;
+            error = default;
+            if (_state != GateState.Executing || _window == null || !_window.ProposalAccepted || _window.Completed)
+            {
+                error = Fail(ErrorCode.InvalidState, "progress requires an unfinished accepted operation, was " + _state);
+                return false;
+            }
+            if (pose == null) { error = Fail(ErrorCode.BadValue, "missing pose"); return false; }
+            if (simMs < _lastSimMs) { error = Fail(ErrorCode.BadValue, "sim_ms must not decrease"); return false; }
+            progress = new WorldMessage
+            {
+                Kind = MessageKind.Progress,
+                Session = _session,
+                World = _cfg.World,
+                Revision = _cfg.Revision,
+                Line = _cfg.Line,
+                Generation = _window.Generation,
+                Frame = _window.Frame,
+                Op = _window.Op,
+                Seq = _journal.Count,
+                SimMs = simMs,
+                FromMs = _lastSimMs,
+                PoseSeq = pose.PoseSeq,
+                Sensed = sensed != null ? sensed.Clone() : new Sensed(),
+            };
+            _journal.Add(progress);
+            _lastSimMs = simMs;
+            return true;
+        }
+
+        public bool CompleteOperation(string status, Sensed sensed, long simMs, long poseSeq, out WorldMessage result, out ContractError error)
+        {
+            result = null;
+            error = default;
+            if (_window == null || !_window.ProposalAccepted || _window.Completed)
+            {
+                error = Fail(ErrorCode.InvalidState, "no unfinished accepted operation to complete");
+                return false;
+            }
+            if (_state != GateState.Executing && _state != GateState.Paused && _state != GateState.Stopped)
+            {
+                error = Fail(ErrorCode.InvalidState, "cannot complete while " + _state);
+                return false;
+            }
+            if (Array.IndexOf(MessageParser.Statuses, status) < 0)
+            {
+                error = Fail(ErrorCode.BadValue, "unknown status '" + status + "'");
+                return false;
+            }
+            if (simMs < _lastSimMs || poseSeq < 0)
+            {
+                error = Fail(ErrorCode.BadValue, "invalid completion time or pose");
+                return false;
+            }
+            result = new WorldMessage
+            {
+                Kind = MessageKind.Result,
+                Session = _session,
+                World = _cfg.World,
+                Revision = _cfg.Revision,
+                Line = _cfg.Line,
+                Generation = _window.Generation,
+                Frame = _window.Frame,
+                Op = _window.Op,
+                Seq = _journal.Count,
+                Status = status,
+                SimMs = simMs,
+                Sensed = sensed != null ? sensed.Clone() : new Sensed(),
+                PoseSeq = poseSeq,
+                BaseSeq = _window.BaseSeq,
+                FromMs = _lastSimMs,
+            };
+            _journal.Add(result);
+            _lastSimMs = simMs;
+            _pendingResult = result;
+            _window.Completed = true;
+            if (_state == GateState.Executing) _state = GateState.AwaitingAck;
+            return true;
+        }
+
+        // ------------------------------------------------------------------ ack
+
+        public bool ReceiveAck(WorldMessage ack, out ContractError error)
+        {
+            error = default;
+            if (ack == null || ack.Kind != MessageKind.Ack)
+            {
+                error = Fail(ErrorCode.WrongType, "expected an ack message");
+                return false;
+            }
+            if (_state == GateState.Disconnected || _session == null || ack.Session != _session)
+            {
+                error = Fail(ErrorCode.StaleSession, "ack belongs to another or a closed session");
+                return false;
+            }
+            if (ack.World != _cfg.World || ack.Revision != _cfg.Revision || ack.Line != _cfg.Line)
+            {
+                error = Fail(ErrorCode.BindingMismatch, "ack binding differs from world");
+                return false;
+            }
+            if (_state == GateState.Reconciling)
+            {
+                error = Fail(ErrorCode.InvalidState, "ack during reconciliation is not allowed");
+                return false;
+            }
+            if (ack.Generation != _generation)
+            {
+                error = Fail(ErrorCode.StaleGeneration, "ack generation " + ack.Generation + " != " + _generation);
+                return false;
+            }
+            if (_pendingResult == null)
+            {
+                error = Fail(ErrorCode.NoPendingAck, "no pending result");
+                return false;
+            }
+            if (ack.Op != _pendingResult.Op || ack.Seq != _pendingResult.Seq)
+            {
+                error = Fail(ErrorCode.NoPendingAck, "ack does not match pending result");
+                return false;
+            }
+            _pendingResult = null;
+            _window = null;
+            if (_state == GateState.AwaitingAck)
+                _state = _paused ? GateState.Paused : GateState.Ready;
+            return true;
+        }
+
+        // ------------------------------------------------------------------ reconcile
+
+        public bool HandleReconcile(WorldMessage reconcile, out List<WorldMessage> replays, out ContractError error)
+        {
+            replays = null;
+            error = default;
+            if (reconcile == null || reconcile.Kind != MessageKind.Reconcile)
+            {
+                error = Fail(ErrorCode.WrongType, "expected a reconcile message");
+                return false;
+            }
+            if (_state == GateState.Disconnected || _session == null || reconcile.Session != _session)
+            {
+                error = Fail(ErrorCode.StaleSession, "reconcile belongs to another session");
+                return false;
+            }
+            if (reconcile.World != _cfg.World || reconcile.Revision != _cfg.Revision || reconcile.Line != _cfg.Line)
+            {
+                error = Fail(ErrorCode.BindingMismatch, "reconcile binding differs from world");
+                return false;
+            }
+            if (reconcile.Generation != _generation)
+            {
+                error = Fail(ErrorCode.StaleGeneration, "reconcile generation " + reconcile.Generation + " != " + _generation);
+                return false;
+            }
+            if (reconcile.AfterSeq > LastSeq)
+            {
+                _blocked = true;
+                error = Fail(ErrorCode.ReconcileConflict, "after_seq " + reconcile.AfterSeq + " is ahead of world " + LastSeq);
+                return false;
+            }
+            if (_blocked)
+            {
+                error = Fail(ErrorCode.ReconcileConflict, "world is locked by a reconciliation conflict");
+                return false;
+            }
+
+            var list = new List<WorldMessage>();
+            if (_pendingResult != null && _pendingResult.Seq == reconcile.AfterSeq)
+                list.Add(MakeReplay(_pendingResult));
+            for (long seq = reconcile.AfterSeq + 1; seq <= LastSeq; seq++)
+                list.Add(MakeReplay(_journal[(int)seq]));
+            replays = list;
+            return true;
+        }
+
+        // ------------------------------------------------------------------ pause / resume / stop / disconnect
+
+        public bool Pause(out ContractError error)
+        {
+            error = default;
+            if (_state == GateState.Disconnected || _state == GateState.Stopped || _state == GateState.Paused || _state == GateState.Reconciling)
+            {
+                error = Fail(ErrorCode.InvalidState, "cannot pause while " + _state);
+                return false;
+            }
+            if (_window != null && !_window.ProposalAccepted)
+                _window = null; // open choice window is void; op stays consumed
+            _paused = true;
+            _resumeRequested = false;
+            _generation++;
+            _state = GateState.Paused;
+            return true;
+        }
+
+        public bool Resume(out ContractError error)
+        {
+            error = default;
+            if (_state != GateState.Paused)
+            {
+                error = Fail(ErrorCode.InvalidState, "resume requires Paused, was " + _state);
+                return false;
+            }
+            _resumeRequested = true;
+            _generation++;
+            _state = GateState.Reconciling;
+            return true;
+        }
+
+        public bool Stop(out ContractError error)
+        {
+            error = default;
+            if (_state == GateState.Disconnected || _state == GateState.Stopped)
+            {
+                error = Fail(ErrorCode.InvalidState, "cannot stop while " + _state);
+                return false;
+            }
+            if (_window != null && !_window.ProposalAccepted)
+                _window = null;
+            _paused = false;
+            _resumeRequested = false;
+            _generation++;
+            _state = GateState.Stopped;
+            return true;
+        }
+
+        public bool Restart(out ContractError error)
+        {
+            error = default;
+            if (_state != GateState.Stopped)
+            {
+                error = Fail(ErrorCode.InvalidState, "restart requires Stopped, was " + _state);
+                return false;
+            }
+            _session = null;
+            _generation = 0;
+            _paused = false;
+            _resumeRequested = false;
+            _blocked = false;
+            _protocolLocked = false;
+            _state = GateState.Disconnected;
+            return true;
+        }
+
+        public bool Disconnect(out ContractError error)
+        {
+            error = default;
+            if (_state == GateState.Stopped)
+            {
+                error = Fail(ErrorCode.InvalidState, "stopped session cannot disconnect; restart instead");
+                return false;
+            }
+            if (_state == GateState.Disconnected) return true;
+            if (_window != null && !_window.ProposalAccepted)
+                _window = null; // pending choice dies with the session
+            _session = null;
+            _state = GateState.Disconnected;
+            return true;
+        }
+
+        // ------------------------------------------------------------------ helpers
+
+        private string NextSessionId()
+        {
+            _sessionCounter++;
+            if (_cfg.SessionIdFactory != null) return _cfg.SessionIdFactory();
+            var bytes = new byte[6];
+            using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(bytes);
+            return "s" + BitConverter.ToString(bytes).Replace("-", string.Empty).ToLowerInvariant();
+        }
+
+        private WorldMessage MakeReplay(WorldMessage record)
+        {
+            return new WorldMessage
+            {
+                Kind = MessageKind.Replay,
+                Session = _session,
+                World = _cfg.World,
+                Revision = _cfg.Revision,
+                Line = _cfg.Line,
+                Generation = _generation,
+                Record = record,
+            };
+        }
+    }
+}

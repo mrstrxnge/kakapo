@@ -1,0 +1,147 @@
+# Entscheidungslog Alpha 0.0.1
+
+Dieses Papier hält fest, was der Neubau nach `docs/UNITY_ALPHA_HANDOFF.md` (Stand 2, Commit
+`6ddc3477`) konkret entschieden hat. Konkrete Feldnamen und Grenzen sind ein erster gemeinsamer
+Entwurf und durch `docs/contract/` + Tests belegt.
+
+## Projekt und Umgebung
+
+- **Arbeitsort** `~/Developer/BlenderMindAlpha` — bewusst außerhalb des iCloud-synchronisierten
+  Desktops (dataless-Dateien, evtl. Eviction; die Unity-`Library` soll nicht synchronisiert werden).
+- **Clean-Room**: Ausgangspapier ist nur `docs/UNITY_ALPHA_HANDOFF.md`; keine alten Module,
+  Karten, Profile, Prompts oder Assets übernommen.
+- **Editor**: Unity **6000.7.1f1** (Revision `d6f3d73be958`) — LTS-Stream (Unity-Release-API,
+  veröffentlicht 2026-12-17), der einzige installierte Editor; headless verifiziert für
+  Projektanlage, EditMode-/PlayMode-Tests und Player-Build.
+- **Renderpipeline**: Built-in (kein URP/HDRP), Farbe **Gamma** (`m_ActiveColorSpace: 0`),
+  keine Post-Effekte, keine MSAA/HDR. Kleinster reproduzierbarer Renderer für Pixelvergleiche (T03).
+- **Pakete**: `com.unity.test-framework` (Manifest 1.4.6, Editor löst 1.9.0 auf),
+  `com.unity.ai.navigation 2.0.17`, sonst Standardmodule. Kein Input System:
+  Legacy Input Manager (`activeInputHandler: 0`) genügt für WASD/Maus.
+  Fixierung: `Packages/packages-lock.json` wird versioniert.
+- **Plattform**: macOS Standalone (arm64) + Editor PlayMode.
+- **Assemblies**: `Alpha.Contract` (engine-frei, `noEngineReferences`), `Alpha.Runtime` (Welt),
+  `Alpha.Editor` (Szenen-/Build-Werkzeuge), `Alpha.Tests.EditMode`, `Alpha.Tests.PlayMode`.
+- **Lebensdienst**: eigener Prozess, Python 3 (stdlib), unter `service/` — getrennt von Unity,
+  ohne Engine testbar (Kapitel 4).
+
+## Vertrag v1 (Kapitel 9, eigener Entwurf + Tests)
+
+Nachrichtentypen: `observe`, `propose`, `result`, `progress`, `tick`, `ack`, `reconcile`, `replay`.
+Gemeinsame Bindung: `v=1`, `type`, `session`, `world`, `revision`, `line`, `generation`.
+
+- **`progress`** (neu benannt): Zwischenstand einer Operation — gleiche `op`, eigene `seq`,
+  `sim_ms`, `from_ms` (= letztes gesichertes Ende), `frame`, `pose_seq`, `sensed`.
+  Kapitel 9 verlangt „mehrere Fortschrittsdatensätze" neben dem Endergebnis.
+- **`tick`** (neu benannt): reine Zeitfolge ohne `op` (`seq`, `sim_ms`, `from_ms`) für
+  „Zeit ohne Körperauftrag wird als eigene Folge ohne `op` verbucht".
+- **`observe.seq`** = letzte gesicherte Sequenz bei Aufnahme. Damit die erste Aufnahme einen
+  `seq` hat, existiert je Linie ein Start-Tick (`seq=0`, `sim_ms=0`, `from_ms=0`).
+- **`ack`**: `{op, seq}` des Endergebnisses. **`reconcile`**: `{after_seq, op?}`.
+  **`replay`**: `{record}`; `record` ∈ {result, progress, tick} mit eigener Herkunftsbindung
+  (alte `session`/`generation` erlaubt), muss aber in `world`/`revision`/`line` zur äußeren
+  Bindung passen. Steuerbefehle (`propose`, `observe`, `ack`, …) sind als `record` verboten.
+- **Aktionen** (nur relative Größen, Kapitel 6/7):
+  `schauen {yaw_deg ∈ [-60,60], pitch_deg ∈ [-30,30], nicht beide 0}` ·
+  `drehen {degrees, |degrees| ∈ [0.5,180]}` · `gehen {distance_m ∈ [0.05,2.0]}` ·
+  `interagieren {}` (keine Felder, keine Objekt-ID). `warten`/`erinnern`/`äußern` sind
+  Lebensdienst-Entscheidungen ohne Körperauftrag (Fenster schließt ohne `propose`).
+- **Status** `applied | no_effect | aborted`; **`sensed`** `{contact?: bool, load?: "none"|"present"}`
+  (keine Objektnamen, Materialien oder Fähigkeiten).
+- **IDs**: 1..32 Zeichen, `[A-Za-z0-9][A-Za-z0-9_-]*`.
+- **Ganzzahlen**: JSON-Integer ohne Punkt/Exponent, ≥ 0, ≤ 2^53−1; `remaining_ms` 1..600000;
+  Bild `png`, 16..4096 px je Seite.
+- **Striktheit**: unbekannte Felder, doppelte Schlüssel, nicht-endliche Zahlen (auch Overflow wie
+  `1e999`), führende Nullen, Trailing-Content, > 32 Ebenen, > 64 KiB Eingabe, Strings > 4096 →
+  Ablehnung. Fehlercodes (Strings, identisch in C# und Python):
+  `MalformedJson, DuplicateKey, NonFiniteNumber, TooLarge, TooDeep, UnknownVersion, UnknownType,
+  UnknownField, MissingField, WrongType, BadValue, BindingMismatch, StaleSession,
+  StaleGeneration, StaleWindow, DeadlineExpired, ProtocolConflict, InvalidState,
+  ReconcileConflict, NoPendingAck`.
+- **Frische/Frist**: `observe` bindet `frame`, `pose_seq`, `seq`; `propose.base_seq` muss darauf
+  zeigen. Frist lokal: Vorschlag gültig solange `now ≤ Fensteröffnung + remaining_ms`.
+  Abgelaufene/linke Vorschläge verbrauchen keine Weltsequenz.
+- **op-Wiederverwendung**: `op` wird je Fenster reserviert und nie wiederverwendet; gleiche `op`
+  mit identischem Inhalt = idempotenter Status, mit anderem Inhalt = Protokollkonflikt →
+  Gate sperrt bis zum nächsten Handshake.
+- **Fenster**: höchstens ein offenes; Schließen ohne Körperwahl ist ausdrücklich
+  (`CloseWindowWithoutProposal`) und erzeugt keine fingierte Bewegung.
+- **Generation/Sitzung**: `session` je Verbindung neu; `generation` +1 bei Pause, Resume, Stop;
+  alte Sitzung/Generation wird abgewiesen (auch alte ACKs). Pause merkt sich den Zustand über
+  Disconnect; Resume führt über `Reconciling` + Bestätigung; ein alter Vorschlag wird nie
+  wiederverwendet.
+- **Pause/Stop während `Executing`**: op-Kontext bleibt; die Welt schließt sie mit `aborted`
+  (tatsächlicher Fortschritt) in der Generation, in der sie begonnen wurde. Quittungen danach
+  tragen die aktuelle Generation. Stop hebt Pause nicht auf (und umgekehrt).
+- **Disconnect**: Wahlfenster entwertet; akzeptierte Operation bleibt zum Abschluss offen.
+  Neuer Handshake: `ServiceProcessedSeq`, `ServiceSimMs`, `ServiceOpenOp` werden gegen das
+  Journal geprüft; Widerspruch (Service voraus, Zeitbruch, unbekannte op, fremdes Profil) sperrt
+  `Reconciling`. Fehlende Folgen werden als `replay` in Reihenfolge geliefert; bei verlorener
+  Quittung wird der offene Datensatz auf `reconcile(after_seq=seq)` erneut geliefert.
+- **Weltjournal im Gate**: in-memory (`WorldGate.Journal`); `seq` lückenlos ab 0, `sim_ms`
+  nie fallend, zwei Ereignisse mit gleicher Zeit sind erlaubt (Zeit wird nur einmal gezählt).
+  Persistenz/Transport macht die Welt-Runtime bzw. der Lebensdienst (Phase D).
+
+## Phase B: Welt, Körper, Augenbild, Beobachter
+
+- **Metrik**: 1 Unity-Einheit = 1 m, +Y oben, +Z vorwärts.
+- **Körper** (`BodyRig`): CharacterController Höhe 1,70 / Radius 0,30 / Mitte y 0,85 /
+  stepOffset 0,2 / skinWidth 0,02; Auge y 1,60, vor 0,08; Reichweite 1,10; Kopfgrenzen
+  ±70° Yaw, ±45° Pitch. Alles in einer Konfiguration.
+- **Ein Motor** (`BodyController`): genau ein angenommener Auftrag, ausgeführt auf dem festen
+  Simulationsschritt; Glance 90°/s, Turn 90°/s, Go 0,8 m/s, Schwerkraft −9,81 m/s². Kein Sprung
+  zum Ziel: Fortschritt = gemessene Verschiebung entlang der Körperrichtung via
+  `CharacterController.Move`; Blockade = Ist < 25 % des Schritts in 3 Schritten →
+  `no_effect` (0 Strecke) bzw. `aborted` (Teilstrecke), Grund `blocked`. Abbruch bei Pause/Stop
+  liefert nur die gemessene Teilstrecke. `interagieren` ist in Phase B abgelehnt (Phase C).
+- **Messung**: Nach jedem Physikschritt `Rig.Measure(simMs)` → `pose_seq++`, `PoseSample`
+  {pose_seq, sim_ms, feet, body_yaw, head_yaw, head_pitch, eye position, eye rotation}.
+- **Uhr** (`SimClock`): fester Schritt 20 ms (50 Hz); `sim_ms = step × 20`, unabhängig von
+  `Time.timeScale`. `WorldSeq` je Linie: Start-Tick 0 bei `sim_ms 0`, danach alle 5 Schritte
+  (100 ms) ein Tick.
+- **Pause/Stop** (`WorldController`): Pause friert Physik, Zeit und Pose; laufender Auftrag
+  endet `aborted`; nach Resume wird er nicht fortgesetzt. Stop bricht ab, misst die Pose und
+  schreibt den Checkpoint atomar (`.tmp` + Umbenennen).
+- **Checkpoint** (`PoseCheckpoint`): JSON v1
+  `{v, kind:"pose_checkpoint", world, line, sim_ms, seq, pose_seq, feet{x,y,z},
+  body_yaw_deg, head_yaw_deg, head_pitch_deg}`. Kein Ziel, kein Auftrag, keine Distanz.
+  Laden prüft das Schema, setzt Pose, `pose_seq`, Uhr und `WorldSeq`; CharacterController wird
+  für den Teleport kurz deaktiviert.
+- **Augenbild** (`EyeSensor`): private RenderTexture (448×336, ARGB32, 24 Bit Depth) je Aufnahme;
+  Augenkamera wird exakt auf die gebundene Pose gesetzt und manuell gerendert. Frame-ID,
+  `pose_seq`, `sim_ms`, `seq` und Pose werden bei der Anfrage reserviert (nie umetikettiert).
+  Primär `AsyncGPUReadback` → RGBA32 → PNG; die gelieferten Zeilen sind bereits identisch mit
+  `ReadPixels` (per Test belegt, kein Flip). Synchroner Fallback: `ForceSynchronousReadback`
+  oder fehlende Plattformunterstützung. Puffer begrenzt: max 2 pending (ältestes wird als
+  veraltet verworfen), max 4 ready. Fehlschlag ist ein Frame-Fehler, kein dunkles Bild.
+- **Sicht/Leaking** (T03): Augenkamera `cullingMask = Layer 0 (Default)` — Körper-Mesh (Layer 8
+  `Body`), Debug-Marker und Pfadlinie (Layer 9 `ObserverDebug`), HUD/OnGUI fehlen im POV.
+  Beobachterkamera sieht alles. Die Körperkapsel liegt auf Layer 8, damit der Kopf den POV nicht
+  von innen verdeckt.
+- **Raum** (`SmallRoom`): Boden 6×6 (Oberkante y=0), Rückwand z=+3, Seitenwände x=±3, offene
+  Seite z=−3; niedriger Tisch (Platte 1,2×0,06×0,6, Oberkante y=0,45) bei (0,0,2,0); kleiner
+  Gegenstand 0,12³ auf dem Tisch; Spawn (0,0,−1,8) mit Yaw 0; Sonne direktional (50°, −35°),
+  Ambient flach 0,36. Beobachterkamera (2,2, 2,2, −2,6), FOV 55; Augenkamera FOV 65.
+  Debug-Marker 0,18³ magenta auf Layer 9 bei (0,1,45,−0,55) — nur für den Beobachter.
+- **Wegdiagnose**: `PathTrail` zeichnet die tatsächlich gemessenen horizontalen Schritte
+  (LineRenderer auf Layer 9, F3-Schalter in der Beobachterkamera); `WalkedDistance` = Summe der
+  gemessenen Abschnitte.
+- **Beobachter** (`ObserverCameraController`): WASD + Q/E, Shift schneller, rechte Maustaste
+  fängt die Maus, Escape löst; P = Pause/Weiter, F3 = Pfad. Kameraeingaben bewegen nie die Figur.
+- **Szenenbau**: `Alpha/Build Small Room Scene` bzw. Batch
+  `-executeMethod Alpha.EditorTools.AlphaCommands.BuildSmallRoomSceneBatch` erzeugt
+  `Assets/Alpha/Scenes/SmallRoom.unity` aus derselben `SmallRoom`-Factory, die die
+  PlayMode-Tests benutzen.
+- **Build**: `tools/build_player.sh` schreibt vor dem Build `Assets/Alpha/Resources/BuildStamp.txt`
+  (Version 0.0.1, Git-Kurz-SHA, dirty-Flag, UTC-Zeit; gitignored), das per
+  `Resources.Load<TextAsset>("BuildStamp")` im Player liegt (`BuildStamp.cs`). Kein Git zur
+  Laufzeit nötig.
+
+## Bewusst offen (nicht in A/B)
+
+- Gegenstand: beweglich/fest, Tragen, Ablage, `interagieren` → Phase C (inkl. Prefab-Assets
+  für Körper und Gegenstand; die Szene entsteht derzeit aus der Code-Factory).
+- Gate an die Szene verdrahten, Weltjournal/Checkpoint-Persistenz, Handshake-Transport
+  (Prozesskanal/Loopback), Modelladapter, Chat → Phase D/E.
+- F4-Geometriediagnose, HUD, Zustandsanzeige, Build-Stamp-Anzeige, Diagnoseexport → E/F.
+- T21 (getrennter Rechner) bleibt außerhalb der Alpha.
