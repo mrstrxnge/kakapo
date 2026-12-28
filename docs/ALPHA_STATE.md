@@ -10,7 +10,7 @@ Entscheidungen und Vertragsdetails: `docs/DECISIONS.md`.
 | A · Vertrag und Projekt | **Kern umgesetzt** — Unity 6000.7.1f1 fixiert, Built-in-RP, Testdomäne, reproduzierbarer Build, Vertrag v1 mit striktem JSON, Fixtures, Gate-Zustandsmaschine, virtuelle Uhr, Negativfälle | 40 EditMode-Tests grün; `docs/contract/`; `tools/build_player.sh` |
 | B · Bewegung und Bilder | **umgesetzt** — Raum, validierter Spawn, Körper (CharacterController), Augenbild (AsyncGPUReadback + PNG), Beobachterkamera, Start/Pause/Stop, temporärer Pose-Checkpoint, einfache Wegdiagnose (F3) | 11 PlayMode-Tests grün (echte Physik, echtes Metal-Rendering) |
 | C · Reale Folge | offen — beweglicher/fester Gegenstand, Tragvolumen, Ablage, `interagieren` | — |
-| D · Lebensdienst und Persistenz | **offen** — Python-Kern unter `service/` (Vertrag, Journal, Zeitkonto, Reconcile, atomare Ablage, Einzelschreiber) in Arbeit; **Gate noch nicht an die Szene verdrahtet**, kein Transport, keine echte Weltjournal-Persistenz | — |
+| D · Lebensdienst und Persistenz | **teilweise** — Python-Kern unter `service/alpha_life` (Vertrag v1 gegen gemeinsame Fixtures, `LifeJournal`: Zeitkonto, Reconcile, atomare Ablage, Einzelschreiber, Sperre bei Konflikt); **Gate noch nicht an die Szene verdrahtet**, kein Transport, keine echte Weltjournal-Persistenz | 35 Service-Tests grün |
 | E · Freie Modellentscheidung | offen — Modelladapter, echtes Vision-Modell, Chat, Kontextbudget | — |
 | F · Alpha-Abnahme | offen — Player-Test, Kontrollvarianten, Messbericht, Freigabe | Player baut (71 MB, Stamp `797643a`, dirty=false) |
 
@@ -38,7 +38,7 @@ bytegleiche PNGs; begrenzter Bildpuffer verwirft veraltete Anfragen.
 
 | ID | Beleg heute |
 | --- | --- |
-| T01 | offen: Einzelschreiber-Sperre im Python-Dienst und doppelte Öffnung in Unity noch nicht umgesetzt (D) |
+| T01 | teilweise: Einzelschreiber-Sperre im Python-Dienst (flock); doppelte Öffnung in Unity offen (D) |
 | T02 | teilweise: Pose/Bild gleiche Aufnahme nach Drehung; Gefälle, negative Koordinaten, Kamera während Bewegung offen |
 | T03 | teilweise: Debug-Marker/Observer-Diagnose nicht im POV, Beobachterblick ohne Wirkung; HUD/Chat offen (E) |
 | T04 | teilweise: dünne Wand blockiert, gemessene Teilstrecke, Folgeauftrag; versetzter Collider/Teilpfad offen |
@@ -54,12 +54,12 @@ bytegleiche PNGs; begrenzter Bildpuffer verwirft veraltete Anfragen.
 | T15 | teilweise: Gate friert bei Trennung ein, Reconciling sperrt; Modell-/Prozessausfall offen |
 | T16 | offen (echtes Vision-Modell) |
 | T17 | offen (GUI, Chatfokus) |
-| T18 | offen (atomare Ablage/Corruption-Isolation im Dienst, Speicher voll/App-Update) |
+| T18 | teilweise: atomare Ablage/Corruption-Isolation/Sperre im Dienst; Speicher voll/App-Update offen |
 | T19 | teilweise: Bildpuffer-Zähler; Render-/Collider-Kosten getrennt messen offen |
 | T20 | offen (Langlauf, Speicherwachstum) |
 | T22 | offen (Selbstbezeichnung im Dienst noch nicht implementiert) |
 | T23 | teilweise: Bindungskonflikt sperrt, Sequenz läuft über Neustart/neue Sitzung weiter; Revisionswechsel/Abzweig offen |
-| T24 | offen (Zeitkonto 200-ms-Beispiel und Übertragung an Unity) |
+| T24 | teilweise: Zeitkonto im Dienst (200-ms-Beispiel, offline keine Zeit); Übertragung an Unity offen |
 | T25 | teilweise: identischer Vorschlag = nur Status, Konflikt sperrt, Lücke sperrt Reconcile; widersprüchlicher Replay-Inhalt offen |
 
 ## Wie prüfen
@@ -69,9 +69,10 @@ tools/run_editmode_tests.sh     # Vertrag, Fixtures, Gate (headless)
 tools/run_playmode_tests.sh     # Raum/Physik/Rendering (Editor, Metal)
 tools/build_scene.sh            # Szene aus SmallRoom-Factory neu erzeugen
 tools/build_player.sh           # macOS-Player mit eingebettetem Build-Stamp
+cd service && python3 -m unittest discover -s tests -v   # Lebensdienst-Kern (35 Tests)
 ```
 
-Ergebnisse: EditMode **40/40**, PlayMode **11/11**. Player: `out/player/Kakapo.app`
+Ergebnisse: EditMode **40/40**, PlayMode **11/11**, Service **35/35**. Player: `out/player/Kakapo.app`
 (71 MB, Version 0.0.1, Stamp `797643a`, dirty=false). Ein Starttest des gebauten Players
 (GUI) steht noch aus.
 

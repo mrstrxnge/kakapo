@@ -137,6 +137,28 @@ Gemeinsame Bindung: `v=1`, `type`, `session`, `world`, `revision`, `line`, `gene
   `Resources.Load<TextAsset>("BuildStamp")` im Player liegt (`BuildStamp.cs`). Kein Git zur
   Laufzeit nötig.
 
+## Lebensdienst-Kern (Python, `service/alpha_life`)
+
+- Python 3.13, nur Standardbibliothek, getrennter Prozess (Transport folgt in Phase D).
+- `strict_json.py` + `contract.py`: Port des strikten JSON und aller Nachrichtenregeln
+  (gleiche Fehlercodes wie C#), getestet gegen dieselben Fixtures (`docs/contract/manifest.json`:
+  13 gültige, 33 ungültige Fälle).
+- `journal.py` (`LifeJournal`): frisches Profil nur mit undurchsichtigem `profile_key`;
+  Bindung `(profile, world, revision, line)` wird mit dem ersten angenommenen Ereignis
+  festgelegt; Ereignisse `seq` 0,1,2… lückenlos, `from_ms` = vorheriges `sim_ms` (vor dem
+  ersten 0); Zeitkonto += `sim_ms − from_ms` je Ereignis, genau einmal, nie aus Wanduhr.
+- Idempotent: gleicher `seq` mit identischem Inhalt → `"duplicate"` ohne Zustandsänderung;
+  anderer Inhalt, Lücke, Zeitbruch oder fremde Bindung → `JournalError` + Sperre (persistiert).
+- ACK (`apply_ack`): prüft world/revision/line/seq/op, Sitzung/Generation dürfen neu sein;
+  schließt nur die Zustellung. `reconcile(after_seq)` liefert fehlende Folgen in Reihenfolge
+  und bei `after_seq == letzter seq` mit offener Zustellung diesen Datensatz erneut;
+  `after_seq` voraus → Sperre.
+- Ablage: `journal.jsonl` (append-only, fsync), `snapshot/profile.json` (tmp + fsync +
+  `os.replace`), `.bak` (letzter intakter Stand), `writer.lock` (`flock LOCK_EX|LOCK_NB` →
+  zweiter Schreiber: `WriterLockError`). Abgeschnittener Journal-Schweif wird verworfen;
+  andere Korruption oder kaputter Snapshot → letzter intakter Stand + Sperre, nie stiller Reset.
+- Offen: Transport/Handshake zum Gate, Verdichtung, Selbstbezeichnung (T22), Modelladapter.
+
 ## Bewusst offen (nicht in A/B)
 
 - Gegenstand: beweglich/fest, Tragen, Ablage, `interagieren` → Phase C (inkl. Prefab-Assets
