@@ -72,9 +72,9 @@ tools/build_player.sh           # macOS-Player mit eingebettetem Build-Stamp
 cd service && python3 -m unittest discover -s tests -v   # Lebensdienst-Kern (48 Tests)
 ```
 
-Ergebnisse: EditMode **57/57**, PlayMode **21/21**, Service **77/77** (Fundament-Block 29.12. Teil 1+Python). Player: `out/player/Kakapo.app`
-(Version 0.0.1, Stamp `54fd026`, dirty=false, 75 MB — nach Härtung + Erste-Person-Beobachter + HUD). Ein Starttest des
-gebauten Players (GUI) steht noch aus.
+Ergebnisse: EditMode **57/57**, PlayMode **22/22**, Service **77/77** (Pflicht-Minima in den Skripten). Player: `out/player/Kakapo.app`
+(Version 0.0.1, Stamp `2a2b781`, dirty=false, 75 MB — mit Testtreiber T). Gebaut, gestartet, Log sauber;
+Bedienabnahme (WASD/Maus/Shift/P/T) durch Lukas steht aus.
 
 ## Härtung nach unabhängiger Fundament-Abnahme (28.12.2026)
 
@@ -104,7 +104,8 @@ gebauten Players (GUI) steht noch aus.
 | Python: Profil-ID dauerhaft an Journal binden, Commit-Punkt/Fehlerszenarien, `accept` | umgesetzt, geprüft (77/77) | `profile.id`-Sperre, Append-/Snapshot-/Crash-Tests (`service/tests/test_journal.py`), `accept`-Vertragstests |
 | Unity↔Python-Durchstich (Transport, deterministischer Testdienst, WorldLink) | offen | — |
 | Abnahmetests 1–12 (Verbindungsabbruch vor Motorstart, Prozessabsturz während Bewegung, Absturz nach Speicherung vor ACK, verlorenes ACK nach späteren Ticks, doppelte/widersprüchliche Op, falsches Profil/Revision/Sitzung, beschädigte Profil-ID/Snapshot, Schreibfehler, Pause während Bewegung/GPU, Beobachter kreuzt Weg, Neustart, 20-min-Lauf) | teilweise: Pause/Beobachter/Doppelte Op/Schreibfehler lokal belegt; Prozessabsturz-/Verbindungs-/Neustart-/20-min-Fälle offen | — |
-| Player neu bauen/starten/prüfen, Abschlussbericht | offen | — |
+| Sichtbarer Testtreiber (T, HUD-Zeile TESTTREIBER) | umgesetzt | `TestDriver_MovesAgentOnlyWhileRunning` (PlayMode 22) |
+| Player neu bauen/starten/prüfen (Stamp `2a2b781`, läuft), Abschlussbericht | teilweise: Player gebaut/gestartet; Abnahme + Bericht offen | — |
 
 ## Nächste Schritte
 

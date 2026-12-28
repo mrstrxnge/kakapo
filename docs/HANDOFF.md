@@ -8,9 +8,11 @@ C, D-Verdrahtung, E, F offen.**
 ## Jetzt
 - Repo: https://github.com/mrstrxnge/kakapo · `main` (dieser Commit ist der jüngste). Arbeitsbaum sauber.
 - Arbeitsort: `~/Developer/kakapo` (nicht iCloud).
-- Verifiziert zuletzt: EditMode **57/57**, PlayMode **21/21** (Editor + Metal), Service **77/77** (unittest; Fundament-Block 29.12. Teil 1 + Python).
-- Player `out/player/Kakapo.app`: Stamp `54fd026`, dirty=false, 75 MB, Bundle `com.mrstrxnge.Kakapo` 0.0.1
-  — gebaut, gestartet (open -g), Log ohne Fehler; GUI-Abnahme (WASD/Maus/Shift/P) durch Lukas steht aus.
+- Verifiziert zuletzt: EditMode **57/57**, PlayMode **22/22** (Editor + Metal), Service **77/77** (Pflicht-Minima in den Skripten).
+- Player `out/player/Kakapo.app`: Stamp `2a2b781`, dirty=false, 75 MB, Bundle `com.mrstrxnge.Kakapo` 0.0.1
+  — gebaut, gestartet (open -g), Log ohne Fehler. Bedienung: WASD/Maus/Shift/P (Simulation), **T = Testtreiber**
+  (festes Skript: drehen 90° → gehen 0,4 m → drehen 180° → gehen 0,4 m → drehen 90°, nur bei laufender Sim), F3 Pfad,
+  F1 HUD. HUD: Zeile 1 Status/sim/seq/pose · Zeile 2 Build-Stamp + Tasten · Zeile 3 TESTTREIBER (gelb wenn AN).
 - Alle Angaben waren beim Schreiben wahr und sind vor erneutem Handeln zu prüfen.
 
 ## Auftrag aus UNITY_ALPHA_HANDOFF.md → was umgesetzt ist
@@ -70,6 +72,12 @@ C, D-Verdrahtung, E, F offen.**
   Menüpunkt „Create and assign a default project-wide Action Asset"), `CharacterController` 1,8 m / Radius 0,3 m,
   Augenhöhe 1,65 m, 3 m/s, Shift 6 m/s, Maus 0,12°/px ±89°, Esc löst Cursor / Linksklick fängt ihn, P Start/Pause,
   F3 Pfad, F1 HUD, Sturz unter −2 m → Respawn. Tests: `Observer_FirstPerson_…`, `Hud_ShowsState_StartPauseStop`.
+- **Testtreiber `TestDriver`** (Kap. 14 Schritt 2, ausdrücklich markiert): Taste **T**; führt nur bei laufender
+  Simulation ein festes Skript aus gewöhnlichen `BodyCommand`s aus (drehen 90°, gehen 0,4 m, drehen 180°,
+  gehen 0,4 m, drehen 90° → ein Loop endet wieder an der Startpose); bewegt nie selbst, ändert nie die Uhr;
+  Pause friert alles ein; HUD-Zeile 3 zeigt „TESTTREIBER (T): AN · gehen 0.4 m" (gelb). Deterministisch;
+  damit ist ohne Modell sichtbar, dass Körper, Kollision, Pose, Uhr und Journal arbeiten. Test:
+  `TestDriver_MovesAgentOnlyWhileRunning`.
 - **Offen aus dem Review**: P0-7/H3 (Unity↔Python-Durchstich), P1-5 (Profilidentität gegen Journal binden),
   P1-6 (Journal-Commit-Punkt/Fehlerszenarien), P2-Hygiene (Welt-Layer explizit, Builder nur Testszene,
   CI-Exit/Skip/Kommazahl-Prüfung, Modul-Docstrings „BlenderMind" bereinigen).
@@ -90,21 +98,24 @@ Editor/Szene → Unity (Welt, Körper, Sensoren) → WorldGate/Weltjournal ─�
 ## Befehle
 ```
 tools/run_editmode_tests.sh     # 57 Tests min (Pflichtprüfung), headless (~40 s)
-tools/run_playmode_tests.sh     # 21 Tests min, Editor + Metal (~1–2 min)
+tools/run_playmode_tests.sh     # 22 Tests min, Editor + Metal (~1–2 min)
 tools/run_service_tests.sh      # Python-Tests + Mindestanzahl-Prüfung
 tools/build_scene.sh            # SmallRoom.unity neu erzeugen (macht Git dirty)
 tools/setup_input_actions.sh    # InputSystem_Actions.inputactions erzeugen/zuweisen (idempotent)
 tools/build_player.sh           # out/player/Kakapo.app + BuildStamp.txt (vorher committen → dirty=false)
-cd service && python3 -m unittest discover -s tests -v   # 77 Tests
+tools/run_service_tests.sh      # 77 Tests min (unittest + Mindestanzahl-Prüfung)
 export PATH="$HOME/.unity/bin:$PATH"                    # Unity CLI 1.0.1
 ```
 Offizielle Unity-Skills (Unity-Technologies/skills, Unity Companion License) liegen unter `~/.hermes/skills/unity/`.
 
 ## Verifizierte Ergebnisse
-- **A**: Vertrag v1 + Fixtures + Gate; 50/50 EditMode (striktes JSON, Nachrichtenregeln, Sitzung/Generation/op/seq, Frist, ACK/Reconcile, Pause/Stop/Resume, Konflikt-Sperre, Start-Tick, Klone).
-- **B**: 18/18 PlayMode — POV nach 90°-Drehung ≠ Beobachterbild; Stop bei 0,4 m eines 2,0-m-Auftrags → Checkpoint enthält nur Pose/Zeit/Seq (kein Ziel), Restore stellt Pose/`pose_seq`/Uhr/`world_seq` wieder her; Debug-Marker 0 Pixel im POV / > 10 im Beobachterbild; async/sync-Readback bytegleich; dünne Wand blockiert (`aborted`, `blocked`); Pause friert Zeit/Pose/Bild/dynamische Kisten; CancelPending verwirft laufende Aufnahmen; Checkpoint-Backup/Fremdbindung/Yaw-Augenpose; Beobachter stehen/laufen/sprinten/kollidieren; HUD-Zustände.
-- **Player**: `BUILD_RESULT Succeeded errors=0`, Bundle `com.mrstrxnge.Kakapo`, 0.0.1, Stamp `54fd026` (dirty=false).
-- **Service**: 48/48 (Vertrag inkl. aller Fixtures; Journal: Lücke/Duplikat/Konflikt/Zeitkonto 200 ms/Reconcile/atomare Ablage/Corruption/flock+Registry/terminale Schließung/op-Ende/Start-Tick/Immutable/Lost-ACK).
+- **A**: Vertrag v1 + Fixtures + Gate; 57/57 EditMode (striktes JSON, Nachrichtenregeln, Sitzung/Generation/op/seq, Frist, ACK/Reconcile, Pause/Stop/Resume, Konflikt-Sperre, Start-Tick, Klone).
+- **B**: 22/22 PlayMode — POV nach 90°-Drehung ≠ Beobachterbild; Stop bei 0,4 m eines 2,0-m-Auftrags → Checkpoint enthält nur Pose/Zeit/Seq (kein Ziel), Restore stellt Pose/`pose_seq`/Uhr/`world_seq` wieder her; Debug-Marker 0 Pixel im POV / > 10 im Beobachterbild; async/sync-Readback bytegleich; dünne Wand blockiert (`aborted`, `blocked`); Pause friert Zeit/Pose/Bild/dynamische Kisten; CancelPending verwirft laufende Aufnahmen; Checkpoint-Backup/Fremdbindung/Yaw-Augenpose; Beobachter stehen/laufen/sprinten/kollidieren; HUD-Zustände.
+- **B (29.12.)**: Layer/Kollisionsmatrix (Beobachter nur gegen World, authored Layer im POV), Abnahmetest Beobachter kreuzt
+  Agentenweg (identischer Lauf), Testtreiber bewegt nur bei laufender Sim (Pause friert).
+- **Player**: `BUILD_RESULT Succeeded errors=0`, Bundle `com.mrstrxnge.Kakapo`, 0.0.1, Stamp `2a2b781` (dirty=false); gestartet, Log sauber.
+- **Service**: 77/77 (Fixtures 14/34; Journal: Lücke/Duplikat/Konflikt/Zeitkonto/Reconcile/atomare Ablage/Corruption/flock+Registry/
+  terminale Schließung/op-Ende/Start-Tick/Immutable/Lost-ACK/`accept`-Reservierung/`profile.id`-Sperre/Append-Snapshot-Crash-Fälle).
 
 ## Entscheidungen (nicht neu verhandeln)
 - Unity **6000.7.1f1** (LTS), Built-in-RP, Gamma, `test-framework` 1.9.0, `ai.navigation` 2.0.17, **Input System 6.7.0** (eingebaut, `activeInputHandler: 1`).
@@ -124,10 +135,11 @@ Weltjournal (`FileWorldJournal`, fsync-Commit-Punkt, `IWorldJournalSink`), `Worl
 (Crash-Wiederaufbau, offener Auftrag bleibt offen, Lost-ACK-Replay), Storage-Fehler → Sperre ohne
 Erfolgsresultat, Layer/Kollisionsmatrix (World 6, Body 8, ObserverDebug 9, Interactable 10, Observer 11;
 Beobachter kollidiert nur mit World; EyeMask World|Interactable), Abnahmetest Beobachter kreuzt Agentenweg,
-strengere Testskripte (`--min-total`, skipped = Fehler); Python-Teil umgesetzt (`profile.id`, Commit-Punkt,
-`accept` im Journal; 77/77). **Offen**: Transport + deterministischer Testdienst + `WorldLink`
-(Unity↔Python-Durchstich), die
-Prozessabsturz-/Verbindungs-/Neustart-/20-min-Abnahmefälle, Player-Neubau und Abschlussbericht.
+strengere Testskripte (`--min-total`, skipped/missing = Fehler; `run_service_tests.sh` min 77), Python-Teil
+(`profile.id`-Identitätsbindung mit Sperre, Commit-Punkt/Schreibfehler-/Crash-Konsistenz, `accept` im Journal;
+77/77), sichtbarer Testtreiber (T) im Player. **Offen**: Transport + deterministischer Testdienst + `WorldLink`
+(Unity↔Python-Durchstich; Punkt 3 des Auftrags), die Prozessabsturz-/Verbindungs-/Neustart-/20-min-Abnahmefälle
+(Punkt 5), Player-Abnahme durch Lukas und der Abschlussbericht (Punkt 6).
 Details `docs/ALPHA_STATE.md` Abschnitt „Fundament finalisieren".
 
 ## Offene Fäden / nächster Schritt
