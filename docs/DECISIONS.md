@@ -191,6 +191,26 @@ Gemeinsame Bindung: `v=1`, `type`, `session`, `world`, `revision`, `line`, `gene
   verbraucht, Zeitdelta 0). Gültiges Fixture `examples/accept.json`, ungültiges
   `invalid/accept_base_seq.json` (BadValue) → 14 valide / 34 invalide Fixtures. Python-Spiegel
   (`MESSAGE_TYPES`, `WORLD_EVENT_TYPES`, Parser/Serializer, Journal-Ops) siehe Service-Abschnitt.
+- **Python-Seite (Lebensdienst), umgesetzt und geprüft (77 Service-Tests)**:
+  - `profile.id` im Profilwurzelverzeichnis: genau eine Zeile `<key>\n` mit gültiger ID, einmalig
+    bei `create` (`O_CREAT|O_EXCL`, mode 0600) mit Datei- und Verzeichnis-fsync geschrieben, nie
+    neu geschrieben. Beim Laden muss `snapshot.profile_key` gleich `profile.id` sein und beide
+    gültige IDs sein; fehlt `profile.id` bei bestehendem Profil, ist sie leer/ungültig oder
+    widersprüchlich, sperrt das Journal mit Begründung „profile identity: …" (persistiert) —
+    nie stiller Reset, keine Übernahme eines fremden Schlüssels.
+  - Commit-Punkt im Dienst: die fsync'te `journal.jsonl`-Zeile; der Snapshot ist ein Cache danach.
+    Snapshot-Schreibfehler (inkl. Verzeichnis-fsync nach `os.replace`) wirft `JournalError`, der
+    Datensatz bleibt aber committet und wird beim Laden aus dem Journal rekonstruiert.
+    Append-`OSError`: Speicher-Rollback, Datei auf alte Größe zurückgesetzt + fsync, weiter
+    beschreibbar für Retry. Der Schreiber hält einen `O_APPEND`-fd und prüft Inode/Größe: Datei
+    verschwunden/ersetzt/verändert ⇒ Sperre statt Neuanlage. Verzeichnis-fsync-Fehler werden
+    ausgewiesen (nie stillschweigend als dauerhaft gemeldet).
+  - `accept` im Journal: Ops-Zustand `(base_seq, action, frame, pose_seq)`; identischer Retry
+    (auch späterer seq) = `duplicate` ohne Zeitänderung; abweichende Reservierung oder `accept`
+    nach `result` ⇒ `ProtocolConflict` + Sperre; `accept` nach `progress` erlaubt (bleibt offen);
+    `progress`/`result` ohne `accept` bleiben wie bisher gültig. Snapshot-Schema 1 bleibt,
+    `ops` ist optionales Feld (beim Laden aus dem Journal-Replay abgeleitet, mitgeschrieben wenn
+    nicht leer).
 - **Layer und ausdrückliche Kollisionsmatrix**: World=6, Body=8, ObserverDebug=9,
   Interactable=10, Observer=11 (Namen in `ProjectSettings/TagManager.asset`). Regeln in
   `AlphaLayers.Rules`/`ConfigureCollisionMatrix()` (bei `SmallRoom.Build`) und persistiert in

@@ -210,5 +210,101 @@ class EdgeCaseTests(unittest.TestCase):
         self.assertEqual(len(parse_message(json.dumps(doc)).session), 32)
 
 
+class AcceptContractTests(unittest.TestCase):
+    def test_accept_parses_and_serializes_in_canonical_wire_order(self):
+        from alpha_life.contract import message_to_dict, to_wire
+
+        text = _read("examples/accept.json").strip()
+        message = parse_message(text)
+        self.assertEqual((message.type, message.kind), ("accept", "accept"))
+        self.assertTrue(message.is_world_event)
+        self.assertEqual(
+            (message.session, message.world, message.revision, message.line, message.generation),
+            ("s7", "w2", "r3", "b1", 4),
+        )
+        self.assertEqual((message.seq, message.sim_ms, message.from_ms), (96, 18400, 18200))
+        self.assertEqual((message.op, message.base_seq, message.frame, message.pose_seq),
+                         ("o32", 95, "f19", 81))
+        self.assertEqual(message.action.kind, "gehen")
+        self.assertAlmostEqual(message.action.distance_m, 0.4)
+        # Canonical wire order exactly as written by the C# side.
+        self.assertEqual(to_wire(message), text)
+        self.assertEqual(json.dumps(message_to_dict(message), separators=(",", ":")), text)
+        again = parse_message(to_wire(message))
+        self.assertEqual(message_to_dict(again), message_to_dict(message))
+
+    def test_accept_requires_all_fields_and_no_extra_fields(self):
+        doc = json.loads(_read("examples/accept.json"))
+        for field in ("seq", "sim_ms", "from_ms", "op", "base_seq", "frame", "pose_seq", "action"):
+            with self.subTest(missing=field):
+                missing = dict(doc)
+                del missing[field]
+                with self.assertRaises(ContractError) as ctx:
+                    parse_message(json.dumps(missing))
+                self.assertEqual(ctx.exception.code, ErrorCode.MissingField)
+        extra = dict(doc, extra=1)
+        with self.assertRaises(ContractError) as ctx:
+            parse_message(json.dumps(extra))
+        self.assertEqual(ctx.exception.code, ErrorCode.UnknownField)
+
+    def test_accept_validation_rules(self):
+        doc = json.loads(_read("examples/accept.json"))
+
+        def parse_with(**changes):
+            return parse_message(json.dumps(dict(doc, **changes)))
+
+        for changes in (
+            {"from_ms": 18401},          # from_ms > sim_ms
+            {"base_seq": 96},            # base_seq == seq
+            {"base_seq": 97},            # base_seq > seq
+            {"seq": -1},
+            {"sim_ms": -1},
+            {"from_ms": -1},
+            {"base_seq": -1},
+            {"pose_seq": -1},
+            {"op": "bad op"},
+            {"frame": "bad frame"},
+            {"action": {"kind": "fliegen"}},
+            {"action": {"kind": "schauen", "yaw_deg": 0, "pitch_deg": 0}},
+        ):
+            with self.subTest(changes=changes):
+                with self.assertRaises(ContractError) as ctx:
+                    parse_with(**changes)
+                self.assertEqual(ctx.exception.code, ErrorCode.BadValue)
+
+        with self.assertRaises(ContractError) as ctx:
+            parse_with(seq=96.0)
+        self.assertEqual(ctx.exception.code, ErrorCode.WrongType)
+        with self.assertRaises(ContractError) as ctx:
+            parse_with(action={"kind": "gehen", "distance_m": "0.4"})
+        self.assertEqual(ctx.exception.code, ErrorCode.WrongType)
+
+    def test_accept_is_allowed_as_embedded_replay_record(self):
+        from alpha_life.contract import message_to_dict
+
+        inner = json.loads(_read("examples/accept.json"))
+        replay = {
+            "v": 1, "type": "replay", "session": "s8", "world": inner["world"],
+            "revision": inner["revision"], "line": inner["line"], "generation": 1,
+            "record": inner,
+        }
+        message = parse_message(json.dumps(replay))
+        self.assertEqual(message.type, "replay")
+        self.assertEqual(message.record.type, "accept")
+        self.assertEqual(message.record.op, "o32")
+        self.assertEqual(parse_message(json.dumps(message_to_dict(message))).record.op, "o32")
+        # binding must still match the outer replay message
+        mismatch = dict(replay, world="w9")
+        with self.assertRaises(ContractError) as ctx:
+            parse_message(json.dumps(mismatch))
+        self.assertEqual(ctx.exception.code, ErrorCode.BindingMismatch)
+        # a non-world message is still not allowed as embedded record
+        inner_observe = json.loads(_read("examples/observe.json"))
+        bad = dict(replay, record=inner_observe)
+        with self.assertRaises(ContractError) as ctx:
+            parse_message(json.dumps(bad))
+        self.assertEqual(ctx.exception.code, ErrorCode.BadValue)
+
+
 if __name__ == "__main__":
     unittest.main()

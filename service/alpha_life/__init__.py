@@ -10,6 +10,7 @@ from .contract import (
     is_valid_id,
     message_to_dict,
     parse_message,
+    to_wire,
     try_parse_message,
 )
 from .journal import (
@@ -35,5 +36,6 @@ __all__ = [
     "is_valid_id",
     "message_to_dict",
     "parse_message",
+    "to_wire",
     "try_parse_message",
 ]

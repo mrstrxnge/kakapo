@@ -8,7 +8,7 @@ C, D-Verdrahtung, E, F offen.**
 ## Jetzt
 - Repo: https://github.com/mrstrxnge/kakapo · `main` (dieser Commit ist der jüngste). Arbeitsbaum sauber.
 - Arbeitsort: `~/Developer/kakapo` (nicht iCloud).
-- Verifiziert zuletzt: EditMode **57/57**, PlayMode **21/21** (Editor + Metal), Service **48/48** (unittest; Python-Block des Auftrags „Fundament finalisieren" läuft).
+- Verifiziert zuletzt: EditMode **57/57**, PlayMode **21/21** (Editor + Metal), Service **77/77** (unittest; Fundament-Block 29.12. Teil 1 + Python).
 - Player `out/player/Kakapo.app`: Stamp `54fd026`, dirty=false, 75 MB, Bundle `com.mrstrxnge.Kakapo` 0.0.1
   — gebaut, gestartet (open -g), Log ohne Fehler; GUI-Abnahme (WASD/Maus/Shift/P) durch Lukas steht aus.
 - Alle Angaben waren beim Schreiben wahr und sind vor erneutem Handeln zu prüfen.
@@ -95,7 +95,7 @@ tools/run_service_tests.sh      # Python-Tests + Mindestanzahl-Prüfung
 tools/build_scene.sh            # SmallRoom.unity neu erzeugen (macht Git dirty)
 tools/setup_input_actions.sh    # InputSystem_Actions.inputactions erzeugen/zuweisen (idempotent)
 tools/build_player.sh           # out/player/Kakapo.app + BuildStamp.txt (vorher committen → dirty=false)
-cd service && python3 -m unittest discover -s tests -v   # 48 Tests
+cd service && python3 -m unittest discover -s tests -v   # 77 Tests
 export PATH="$HOME/.unity/bin:$PATH"                    # Unity CLI 1.0.1
 ```
 Offizielle Unity-Skills (Unity-Technologies/skills, Unity Companion License) liegen unter `~/.hermes/skills/unity/`.
@@ -124,8 +124,9 @@ Weltjournal (`FileWorldJournal`, fsync-Commit-Punkt, `IWorldJournalSink`), `Worl
 (Crash-Wiederaufbau, offener Auftrag bleibt offen, Lost-ACK-Replay), Storage-Fehler → Sperre ohne
 Erfolgsresultat, Layer/Kollisionsmatrix (World 6, Body 8, ObserverDebug 9, Interactable 10, Observer 11;
 Beobachter kollidiert nur mit World; EyeMask World|Interactable), Abnahmetest Beobachter kreuzt Agentenweg,
-strengere Testskripte (`--min-total`, skipped = Fehler). **Offen**: Python-Teil (Profil-ID/Commit-Punkt/accept)
-im Subagent, Transport + deterministischer Testdienst + `WorldLink` (Unity↔Python-Durchstich), die
+strengere Testskripte (`--min-total`, skipped = Fehler); Python-Teil umgesetzt (`profile.id`, Commit-Punkt,
+`accept` im Journal; 77/77). **Offen**: Transport + deterministischer Testdienst + `WorldLink`
+(Unity↔Python-Durchstich), die
 Prozessabsturz-/Verbindungs-/Neustart-/20-min-Abnahmefälle, Player-Neubau und Abschlussbericht.
 Details `docs/ALPHA_STATE.md` Abschnitt „Fundament finalisieren".
 

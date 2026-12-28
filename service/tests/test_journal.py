@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import select
 import subprocess
 import sys
@@ -11,8 +13,9 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from alpha_life.contract import ErrorCode, parse_message
+from alpha_life.contract import ErrorCode, is_valid_id, parse_message
 from alpha_life.journal import (
     JournalError,
     JournalLockedError,
@@ -70,6 +73,20 @@ def ack(seq, op="o32", *, world="w2", revision="r3", line="b1", session="s8", ge
     return parse_message(json.dumps({
         "v": 1, "type": "ack", "session": session, "world": world, "revision": revision,
         "line": line, "generation": generation, "op": op, "seq": seq,
+    }))
+
+
+def accept(seq, from_ms, sim_ms, *, op="o32", base_seq=None, frame="f19", pose_seq=81,
+           action=None, world="w2", revision="r3", line="b1", session="s7", generation=4):
+    if base_seq is None:
+        base_seq = seq - 1
+    if action is None:
+        action = {"kind": "gehen", "distance_m": 0.4}
+    return parse_message(json.dumps({
+        "v": 1, "type": "accept", "session": session, "world": world, "revision": revision,
+        "line": line, "generation": generation, "seq": seq, "sim_ms": sim_ms,
+        "from_ms": from_ms, "op": op, "base_seq": base_seq, "frame": frame,
+        "pose_seq": pose_seq, "action": action,
     }))
 
 
@@ -771,6 +788,644 @@ class JournalTest(unittest.TestCase):
         self.assertEqual(sorted(outcomes), ["applied", "duplicate"])
         self.assertEqual(j.record_count, 1)
         self.assertFalse(j.locked)
+
+
+class _JournalCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self._journals = []
+
+    def tearDown(self):
+        for journal in self._journals:
+            journal.close()
+
+    def track(self, journal):
+        self._journals.append(journal)
+        return journal
+
+    def root(self, name="profile"):
+        return Path(self._tmp.name) / name
+
+    def create(self, name="profile"):
+        return self.track(LifeJournal.create(self.root(name)))
+
+    def load(self, name="profile"):
+        return self.track(LifeJournal.load(self.root(name)))
+
+
+class AcceptJournalTests(_JournalCase):
+    def test_accept_reservation_is_recorded_in_snapshot_and_time_is_counted(self):
+        j = self.create()
+        self.assertEqual(j.apply_world_event(tick(0, 0, 0)), "applied")
+        action = {"kind": "schauen", "yaw_deg": -35.0, "pitch_deg": 12.5}
+        self.assertEqual(
+            j.apply_world_event(
+                accept(1, 0, 250, op="o1", base_seq=0, frame="f19", pose_seq=81, action=action)
+            ),
+            "applied",
+        )
+        self.assertEqual((j.elapsed_ms, j.sim_ms, j.last_seq), (250, 250, 1))
+        reservation = {
+            "base_seq": 0,
+            "action": action,
+            "frame": "f19",
+            "pose_seq": 81,
+            "reserved_seq": 1,
+            "result_seq": None,
+            "status": "reserved",
+        }
+        self.assertEqual(j.snapshot()["ops"], {"o1": reservation})
+        self.assertEqual(j.ops, {"o1": reservation})
+        disk = json.loads(j.snapshot_path.read_text(encoding="utf-8"))
+        self.assertEqual(disk["schema"], 1)
+        self.assertEqual(disk["ops"], {"o1": reservation})
+
+        # The returned ops copy is immutable from the caller's point of view.
+        ops = j.ops
+        ops["o1"]["status"] = "tampered"
+        self.assertEqual(j.ops["o1"]["status"], "reserved")
+
+        # progress/result after an accept still work and update the same entry.
+        self.assertEqual(j.apply_world_event(progress(2, 250, 300, op="o1")), "applied")
+        self.assertEqual(j.ops["o1"]["status"], "open")
+        self.assertEqual(j.ops["o1"]["reserved_seq"], 1)
+        self.assertEqual(j.apply_world_event(result(3, 300, 400, op="o1")), "applied")
+        self.assertEqual(j.ops["o1"]["status"], "done")
+        self.assertEqual(j.ops["o1"]["result_seq"], 3)
+        self.assertEqual(j.ops["o1"]["reserved_seq"], 1)
+        self.assertEqual(j.ops["o1"]["action"], action)
+        self.assertEqual((j.elapsed_ms, j.pending_acks), (400, (3,)))
+
+        j.close()
+        j = self.load()
+        self.assertFalse(j.locked)
+        self.assertEqual(j.ops["o1"], {
+            "base_seq": 0, "action": action, "frame": "f19", "pose_seq": 81,
+            "reserved_seq": 1, "result_seq": 3, "status": "done",
+        })
+        self.assertEqual((j.last_seq, j.elapsed_ms, j.pending_acks), (3, 400, (3,)))
+
+    def test_duplicate_accept_same_content_is_a_noop(self):
+        j = self.create()
+        j.apply_world_event(tick(0, 0, 0))
+        first = accept(1, 0, 100, op="o1", base_seq=0)
+        self.assertEqual(j.apply_world_event(first), "applied")
+        state = j.snapshot()
+        journal_bytes = j.journal_path.read_bytes()
+
+        # same op, identical reservation content, next seq/time: duplicate no-op
+        repeat = accept(2, 100, 200, op="o1", base_seq=0)
+        self.assertEqual(j.apply_world_event(repeat), "duplicate")
+        self.assertEqual(j.snapshot(), state)
+        self.assertEqual(j.journal_path.read_bytes(), journal_bytes)
+        self.assertEqual((j.record_count, j.elapsed_ms, j.sim_ms), (2, 100, 100))
+        self.assertFalse(j.locked)
+
+        # replaying the exact same seq/content is also a duplicate
+        self.assertEqual(j.apply_world_event(first), "duplicate")
+        self.assertEqual(j.snapshot(), state)
+        j.close()
+        j = self.load()
+        self.assertFalse(j.locked)
+        self.assertEqual(j.ops["o1"]["reserved_seq"], 1)
+
+    def test_duplicate_accept_different_content_locks(self):
+        base = {"op": "o1", "base_seq": 0, "frame": "f19", "pose_seq": 81,
+                "action": {"kind": "gehen", "distance_m": 0.4}}
+        variants = [
+            {"action": {"kind": "gehen", "distance_m": 0.9}},
+            {"base_seq": 1},
+            {"frame": "f20"},
+            {"pose_seq": 82},
+        ]
+        for idx, change in enumerate(variants):
+            with self.subTest(change=change):
+                j = self.create(f"conflict{idx}")
+                j.apply_world_event(tick(0, 0, 0))
+                self.assertEqual(j.apply_world_event(accept(1, 0, 100, **base)), "applied")
+                changed = dict(base, **change)
+                with self.assertRaises(JournalError) as ctx:
+                    j.apply_world_event(accept(2, 100, 200, **changed))
+                self.assertEqual(ctx.exception.code, ErrorCode.ProtocolConflict)
+                self.assertTrue(j.locked)
+                self.assertEqual((j.last_seq, j.elapsed_ms, j.record_count), (1, 100, 2))
+                self.assertEqual(j.ops["o1"]["base_seq"], 0)
+                j.close()
+                j = self.load(f"conflict{idx}")
+                self.assertTrue(j.locked)
+                with self.assertRaises(JournalLockedError):
+                    j.apply_world_event(tick(2, 100, 200))
+
+    def test_accept_after_result_locks(self):
+        j = self.create("accept_after_result")
+        j.apply_world_event(tick(0, 0, 0))
+        j.apply_world_event(accept(1, 0, 100, op="o1", base_seq=0))
+        j.apply_world_event(result(2, 100, 200, op="o1"))
+        with self.assertRaises(JournalError) as ctx:
+            j.apply_world_event(accept(3, 200, 300, op="o1", base_seq=0))
+        self.assertEqual(ctx.exception.code, ErrorCode.ProtocolConflict)
+        self.assertTrue(j.locked)
+        self.assertEqual((j.last_seq, j.elapsed_ms), (2, 200))
+        self.assertTrue(j.ops["o1"]["result_seq"] == 2)
+        j.close()
+        j = self.load("accept_after_result")
+        self.assertTrue(j.locked)
+        with self.assertRaises(JournalLockedError):
+            j.apply_world_event(accept(3, 200, 300, op="o1", base_seq=0))
+
+        # result without a prior accept closes the op as well
+        other = self.create("result_then_accept")
+        other.apply_world_event(tick(0, 0, 0))
+        other.apply_world_event(result(1, 0, 100, op="o1"))
+        with self.assertRaises(JournalError) as ctx:
+            other.apply_world_event(accept(2, 100, 200, op="o1", base_seq=0))
+        self.assertEqual(ctx.exception.code, ErrorCode.ProtocolConflict)
+        self.assertTrue(other.locked)
+
+    def test_progress_and_result_without_accept_still_work(self):
+        j = self.create()
+        j.apply_world_event(tick(0, 0, 0))
+        j.apply_world_event(progress(1, 0, 50, op="o1"))
+        j.apply_world_event(result(2, 50, 150, op="o1"))
+        self.assertEqual(j.ops["o1"], {
+            "base_seq": None, "action": None, "frame": None, "pose_seq": None,
+            "reserved_seq": None, "result_seq": 2, "status": "done",
+        })
+        j.apply_world_event(result(3, 150, 250, op="o2"))
+        self.assertEqual(j.ops["o2"], {
+            "base_seq": None, "action": None, "frame": None, "pose_seq": None,
+            "reserved_seq": None, "result_seq": 3, "status": "done",
+        })
+        self.assertEqual((j.last_seq, j.elapsed_ms, j.pending_acks), (3, 250, (2, 3)))
+        j.close()
+        j = self.load()
+        self.assertFalse(j.locked)
+        self.assertEqual(j.ops["o1"]["status"], "done")
+        self.assertEqual(j.ops["o2"]["result_seq"], 3)
+
+    def test_accept_as_first_record_still_requires_start_tick(self):
+        j = self.create()
+        with self.assertRaises(JournalError):
+            j.apply_world_event(accept(1, 0, 100, op="o1", base_seq=0))
+        self.assertTrue(j.locked)
+        self.assertIn("gap", j.lock_reason)
+        self.assertEqual(j.last_seq, -1)
+
+    def test_accept_time_break_locks_before_reservation(self):
+        j = self.create()
+        j.apply_world_event(tick(0, 0, 0))
+        j.apply_world_event(accept(1, 0, 100, op="o1", base_seq=0))
+        with self.assertRaises(JournalError) as ctx:
+            j.apply_world_event(accept(2, 150, 200, op="o2", base_seq=1))
+        self.assertIn("time break", str(ctx.exception))
+        self.assertTrue(j.locked)
+        self.assertNotIn("o2", j.ops)
+        self.assertEqual((j.last_seq, j.elapsed_ms), (1, 100))
+
+    def test_legacy_snapshot_without_ops_is_enriched_from_journal_replay(self):
+        j = self.create("legacy_ops")
+        j.apply_world_event(tick(0, 0, 0))
+        j.apply_world_event(accept(1, 0, 100, op="o1", base_seq=0))
+        j.close()
+        for path in (j.snapshot_path, j.backup_path):
+            if path.exists():
+                snap = json.loads(path.read_text(encoding="utf-8"))
+                snap.pop("ops", None)
+                path.write_text(json.dumps(snap, indent=2, sort_keys=True) + "\n",
+                                encoding="utf-8")
+        j = self.load("legacy_ops")
+        self.assertFalse(j.locked)
+        self.assertEqual(j.ops["o1"]["reserved_seq"], 1)
+        self.assertEqual(j.ops["o1"]["action"], {"kind": "gehen", "distance_m": 0.4})
+        disk = json.loads(j.snapshot_path.read_text(encoding="utf-8"))
+        self.assertEqual(disk["ops"]["o1"]["reserved_seq"], 1)
+
+
+class ProfileIdentityTests(_JournalCase):
+    def test_fresh_create_writes_immutable_profile_id(self):
+        j = self.create()
+        path = j.profile_id_path
+        self.assertEqual(path, j.root / "profile.id")
+        self.assertEqual(path.read_text(encoding="utf-8"), j.profile_key + "\n")
+        self.assertTrue(is_valid_id(j.profile_key))
+        snap = json.loads(j.snapshot_path.read_text(encoding="utf-8"))
+        self.assertEqual(snap["profile_key"], j.profile_key)
+        before = path.read_bytes()
+
+        j.apply_world_event(tick(0, 0, 0))
+        j.close()
+        self.assertEqual(path.read_bytes(), before)
+        j = self.load()
+        self.assertFalse(j.locked)
+        j.apply_world_event(tick(1, 0, 100))
+        j.close()
+        self.assertEqual(path.read_bytes(), before)
+        j = self.load()
+        self.assertFalse(j.locked)
+        self.assertEqual({p.name for p in j.root.iterdir()} >= {"profile.id", "journal.jsonl"},
+                         True)
+
+    def test_profile_id_mismatch_with_snapshot_locks_and_persists(self):
+        j = self.create()
+        original = j.profile_key
+        j.apply_world_event(tick(0, 0, 0))
+        j.close()
+        other_key = "deadbeefdeadbeefdeadbeefdeadbeef"
+        self.assertNotEqual(other_key, original)
+        j.profile_id_path.write_text(other_key + "\n", encoding="utf-8")
+        j = self.load()
+        self.assertTrue(j.locked)
+        self.assertIn("profile identity", j.lock_reason.lower())
+        self.assertIn("profile.id", j.lock_reason)
+        snap = json.loads(j.snapshot_path.read_text(encoding="utf-8"))
+        self.assertTrue(snap["locked"])
+        self.assertIn("profile identity", snap["locked_reason"].lower())
+        self.assertEqual(j.profile_id_path.read_text(encoding="utf-8"), other_key + "\n")
+        with self.assertRaises(JournalLockedError):
+            j.apply_world_event(tick(1, 0, 100))
+        j.close()
+        j = self.load()
+        self.assertTrue(j.locked)
+        self.assertIn("profile identity", j.lock_reason.lower())
+        with self.assertRaises(JournalLockedError):
+            j.apply_world_event(tick(1, 0, 100))
+
+    def test_missing_profile_id_on_existing_profile_locks_without_adopting(self):
+        j = self.create()
+        j.apply_world_event(tick(0, 0, 0))
+        j.close()
+        j.profile_id_path.unlink()
+        j = self.load()
+        self.assertTrue(j.locked)
+        self.assertIn("profile identity", j.lock_reason.lower())
+        self.assertIn("profile.id", j.lock_reason)
+        self.assertFalse(j.profile_id_path.exists())  # never adopt snapshot key as profile.id
+        snap = json.loads(j.snapshot_path.read_text(encoding="utf-8"))
+        self.assertTrue(snap["locked"])
+        self.assertIn("profile identity", snap["locked_reason"].lower())
+        self.assertEqual(snap["profile_key"], j.profile_key)
+        with self.assertRaises(JournalLockedError):
+            j.apply_world_event(tick(1, 0, 100))
+        j.close()
+        j = self.load()
+        self.assertTrue(j.locked)
+        self.assertIn("profile identity", j.lock_reason.lower())
+
+    def test_tampered_or_malformed_profile_id_locks_and_persists(self):
+        payloads = [
+            b"",
+            b"\n",
+            b"bad key\n",
+            b"abc",                     # missing trailing newline
+            b"abc\nextra\n",            # more than one line
+            b"\xff\xfe\n",              # not UTF-8
+            ("x" * 33 + "\n").encode("ascii"),  # too long for an id
+        ]
+        for idx, payload in enumerate(payloads):
+            with self.subTest(payload=payload):
+                name = f"tampered{idx}"
+                j = self.create(name)
+                j.apply_world_event(tick(0, 0, 0))
+                j.close()
+                j.profile_id_path.write_bytes(payload)
+                j = self.load(name)
+                self.assertTrue(j.locked)
+                self.assertIn("profile identity", j.lock_reason.lower())
+                self.assertEqual(j.profile_id_path.read_bytes(), payload)
+                snap = json.loads(j.snapshot_path.read_text(encoding="utf-8"))
+                self.assertTrue(snap["locked"])
+                self.assertIn("profile identity", snap["locked_reason"].lower())
+                with self.assertRaises(JournalLockedError):
+                    j.apply_world_event(tick(1, 0, 100))
+                j.close()
+                j = self.load(name)
+                self.assertTrue(j.locked)
+
+    def test_tampered_snapshot_profile_key_locks(self):
+        for idx, key in enumerate(("bad key", "", "other_snapshot_key")):
+            with self.subTest(key=key):
+                name = f"snapkey{idx}"
+                j = self.create(name)
+                j.apply_world_event(tick(0, 0, 0))
+                j.close()
+                snap = json.loads(j.snapshot_path.read_text(encoding="utf-8"))
+                snap["profile_key"] = key
+                j.snapshot_path.write_text(json.dumps(snap, indent=2, sort_keys=True) + "\n",
+                                           encoding="utf-8")
+                j = self.load(name)
+                self.assertTrue(j.locked)
+                self.assertIn("profile identity", j.lock_reason.lower())
+                persisted = json.loads(j.snapshot_path.read_text(encoding="utf-8"))
+                self.assertTrue(persisted["locked"])
+                self.assertIn("profile identity", persisted["locked_reason"].lower())
+                with self.assertRaises(JournalLockedError):
+                    j.apply_world_event(tick(1, 0, 100))
+
+    def test_create_refuses_a_profile_with_only_profile_id(self):
+        root = self.root("idonly")
+        root.mkdir(parents=True)
+        (root / "profile.id").write_text("abc\n", encoding="utf-8")
+        with self.assertRaises(JournalError):
+            LifeJournal.create(root)
+
+
+class WriteFailureTests(_JournalCase):
+    def test_journal_write_oserror_rolls_back_without_partial_line_and_retry_succeeds(self):
+        j = self.create()
+        j.apply_world_event(tick(0, 0, 0))
+        before_bytes = j.journal_path.read_bytes()
+        before_state = j.snapshot()
+        real_write = os.write
+        calls = [0]
+
+        def flaky_write(fd, data):
+            calls[0] += 1
+            if calls[0] == 1:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real_write(fd, data)
+
+        with mock.patch("alpha_life.journal.os.write", side_effect=flaky_write):
+            with self.assertRaises(JournalError):
+                j.apply_world_event(tick(1, 0, 100))
+        self.assertEqual(calls[0], 1)
+        self.assertFalse(j.locked)
+        self.assertEqual(j.snapshot(), before_state)
+        self.assertEqual((j.last_seq, j.elapsed_ms, j.record_count), (0, 0, 1))
+        self.assertEqual(j.journal_path.read_bytes(), before_bytes)
+
+        # Retry after the fault succeeds and persists normally.
+        self.assertEqual(j.apply_world_event(tick(1, 0, 100)), "applied")
+        self.assertEqual((j.last_seq, j.elapsed_ms), (1, 100))
+        j.close()
+        j = self.load()
+        self.assertFalse(j.locked)
+        self.assertEqual((j.last_seq, j.elapsed_ms, j.record_count), (1, 100, 2))
+
+    def test_journal_partial_write_oserror_truncates_partial_line(self):
+        j = self.create()
+        j.apply_world_event(tick(0, 0, 0))
+        before_bytes = j.journal_path.read_bytes()
+        before_state = j.snapshot()
+        real_write = os.write
+        calls = [0]
+
+        def partial_then_fail(fd, data):
+            calls[0] += 1
+            if calls[0] == 1:
+                return real_write(fd, bytes(data)[:7])
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        with mock.patch("alpha_life.journal.os.write", side_effect=partial_then_fail):
+            with self.assertRaises(JournalError):
+                j.apply_world_event(tick(1, 0, 100))
+        self.assertEqual(calls[0], 2)
+        self.assertFalse(j.locked)
+        self.assertEqual(j.snapshot(), before_state)
+        self.assertEqual(j.journal_path.read_bytes(), before_bytes)
+        self.assertEqual(len(j.journal_path.read_bytes().splitlines()), 1)
+        self.assertEqual(j.apply_world_event(tick(1, 0, 100)), "applied")
+        j.close()
+        j = self.load()
+        self.assertEqual((j.last_seq, j.elapsed_ms), (1, 100))
+
+    def test_journal_fsync_oserror_rolls_back_line_and_retry_succeeds(self):
+        j = self.create()
+        j.apply_world_event(tick(0, 0, 0))
+        before_bytes = j.journal_path.read_bytes()
+        before_state = j.snapshot()
+        real_fsync = os.fsync
+        calls = [0]
+
+        def flaky_fsync(fd):
+            calls[0] += 1
+            if calls[0] == 1:
+                raise OSError(errno.EIO, "I/O error")
+            return real_fsync(fd)
+
+        with mock.patch("alpha_life.journal.os.fsync", side_effect=flaky_fsync):
+            with self.assertRaises(JournalError):
+                j.apply_world_event(tick(1, 0, 100))
+        self.assertEqual(calls[0], 2)  # failed append fsync + rollback fsync
+        self.assertFalse(j.locked)
+        self.assertEqual(j.snapshot(), before_state)
+        self.assertEqual(j.journal_path.read_bytes(), before_bytes)
+        self.assertEqual(j.apply_world_event(tick(1, 0, 100)), "applied")
+        j.close()
+        j = self.load()
+        self.assertEqual((j.last_seq, j.elapsed_ms, j.record_count), (1, 100, 2))
+
+    def test_snapshot_write_failure_keeps_committed_record_and_reload_recovers(self):
+        j = self.create()
+        j.apply_world_event(tick(0, 0, 0))
+        with mock.patch("alpha_life.journal.os.replace",
+                        side_effect=OSError(errno.EIO, "replace failed")):
+            with self.assertRaises(JournalError) as ctx:
+                j.apply_world_event(tick(1, 0, 200))
+        self.assertIn("snapshot", str(ctx.exception).lower())
+        # Commit point already passed: state stays applied and unlocked.
+        self.assertFalse(j.locked)
+        self.assertEqual((j.last_seq, j.elapsed_ms, j.record_count), (1, 200, 2))
+        lines = j.journal_path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertEqual((json.loads(lines[1])["seq"], json.loads(lines[1])["type"]), (1, "tick"))
+        # Re-applying the same record is a duplicate, not lost and not a conflict.
+        self.assertEqual(j.apply_world_event(tick(1, 0, 200)), "duplicate")
+        j.close()
+        j = self.load()
+        self.assertFalse(j.locked)
+        self.assertEqual((j.last_seq, j.elapsed_ms, j.sim_ms), (1, 200, 200))
+        snap = json.loads(j.snapshot_path.read_text(encoding="utf-8"))
+        self.assertEqual((snap["records"], snap["elapsed_ms"]), (2, 200))
+        self.assertEqual(j.apply_world_event(tick(2, 200, 350)), "applied")
+        self.assertEqual(j.elapsed_ms, 350)
+
+    def test_directory_fsync_failure_after_commit_raises_but_record_is_durable(self):
+        j = self.create()
+        with mock.patch("alpha_life.journal._fsync_dir",
+                        side_effect=OSError(errno.EIO, "dir fsync failed")):
+            with self.assertRaises(JournalError):
+                j.apply_world_event(tick(0, 0, 0))
+        self.assertFalse(j.locked)
+        self.assertEqual((j.last_seq, j.elapsed_ms, j.record_count), (0, 0, 1))
+        self.assertEqual(len(j.journal_path.read_text(encoding="utf-8").splitlines()), 1)
+        j.close()
+        j = self.load()
+        self.assertFalse(j.locked)
+        self.assertEqual((j.last_seq, j.elapsed_ms), (0, 0))
+        self.assertEqual(j.apply_world_event(tick(1, 0, 100)), "applied")
+        j.close()
+        j = self.load()
+        self.assertEqual((j.last_seq, j.elapsed_ms), (1, 100))
+
+    def test_create_directory_fsync_failure_raises_journal_error(self):
+        root = self.root("createdirfail")
+        with mock.patch("alpha_life.journal._fsync_dir",
+                        side_effect=OSError(errno.EIO, "dir fsync failed")):
+            with self.assertRaises(JournalError):
+                LifeJournal.create(root)
+        # The failed create released its writer lock.
+        other = LifeJournal.create(self.root("other"))
+        self.track(other)
+
+    def test_truncated_last_journal_line_is_discarded_without_lock(self):
+        j = self.create("torn")
+        j.apply_world_event(tick(0, 0, 0))
+        j.apply_world_event(tick(1, 0, 100))
+        j.close()
+        with open(j.journal_path, "ab") as fh:
+            fh.write(b'{"v":1,"type":"tick","session":"s7"')
+        j = self.load("torn")
+        self.assertFalse(j.locked)
+        self.assertEqual((j.last_seq, j.elapsed_ms, j.sim_ms), (1, 100, 100))
+        self.assertEqual(len(j.journal_path.read_text(encoding="utf-8").splitlines()), 2)
+        self.assertEqual(j.apply_world_event(tick(2, 100, 250)), "applied")
+        j.close()
+        j = self.load("torn")
+        self.assertEqual((j.last_seq, j.elapsed_ms), (2, 250))
+
+    def test_corrupted_middle_journal_line_keeps_prefix_locks_and_persists(self):
+        j = self.create("middle")
+        j.apply_world_event(tick(0, 0, 0))
+        j.apply_world_event(tick(1, 0, 100))
+        j.apply_world_event(tick(2, 100, 200))
+        j.close()
+        lines = j.journal_path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 3)
+        lines[1] = '{"not":"a tick"}'
+        j.journal_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        j = self.load("middle")
+        self.assertTrue(j.locked)
+        self.assertIn("journal line 2", j.lock_reason)
+        self.assertEqual((j.last_seq, j.elapsed_ms, j.sim_ms), (0, 0, 0))
+        snap = json.loads(j.snapshot_path.read_text(encoding="utf-8"))
+        self.assertTrue(snap["locked"])
+        self.assertIn("journal line 2", snap["locked_reason"])
+        with self.assertRaises(JournalLockedError):
+            j.apply_world_event(tick(1, 0, 100))
+        j.close()
+        j = self.load("middle")
+        self.assertTrue(j.locked)
+        self.assertIn("journal line 2", j.lock_reason)
+        self.assertEqual(j.last_seq, 0)
+
+    def test_journal_deleted_or_replaced_underneath_locks_and_never_recreates(self):
+        j = self.create("unlinked")
+        j.apply_world_event(tick(0, 0, 0))
+        j.journal_path.unlink()
+        with self.assertRaises(JournalError) as ctx:
+            j.apply_world_event(tick(1, 0, 100))
+        self.assertIn("journal", str(ctx.exception).lower())
+        self.assertTrue(j.locked)
+        self.assertFalse(j.journal_path.exists())  # never silently recreated
+        self.assertEqual((j.last_seq, j.elapsed_ms), (0, 0))
+        with self.assertRaises(JournalLockedError):
+            j.apply_world_event(tick(1, 0, 100))
+
+        replaced = self.create("replaced")
+        replaced.apply_world_event(tick(0, 0, 0))
+        new_file = replaced.journal_path.with_name("journal.new")
+        new_file.write_bytes(b"")
+        os.replace(new_file, replaced.journal_path)  # new inode at the same path
+        with self.assertRaises(JournalError):
+            replaced.apply_world_event(tick(1, 0, 100))
+        self.assertTrue(replaced.locked)
+        self.assertEqual(replaced.journal_path.read_bytes(), b"")  # not written by us
+        self.assertEqual(replaced.last_seq, 0)
+
+        truncated = self.create("truncated_live")
+        truncated.apply_world_event(tick(0, 0, 0))
+        truncated.journal_path.write_bytes(b"")  # same inode, truncated underneath
+        with self.assertRaises(JournalError):
+            truncated.apply_world_event(tick(1, 0, 100))
+        self.assertTrue(truncated.locked)
+        self.assertEqual(truncated.journal_path.read_bytes(), b"")
+        self.assertEqual(truncated.last_seq, 0)
+
+
+CHILD_CRASH_WRITER = (
+    "import json, sys\n"
+    "sys.path.insert(0, sys.argv[2])\n"
+    "from alpha_life.contract import parse_message\n"
+    "from alpha_life.journal import LifeJournal\n"
+    "journal = LifeJournal.load(sys.argv[1])\n"
+    "def tick(seq, a, b):\n"
+    "    return parse_message(json.dumps({'v':1,'type':'tick','session':'s7','world':'w2',\n"
+    "        'revision':'r3','line':'b1','generation':4,'seq':seq,'sim_ms':b,'from_ms':a}))\n"
+    "journal.apply_world_event(tick(0, 0, 0))\n"
+    "journal.apply_world_event(tick(1, 0, 120))\n"
+    "print('written', flush=True)\n"
+    "sys.stdin.readline()\n"
+)
+
+CHILD_EXIT_WRITER = (
+    CHILD_CRASH_WRITER.replace("import json, sys\n", "import json, os, sys\n")
+    .replace("sys.stdin.readline()\n", "os._exit(1)\n")
+)
+
+
+class CrashConsistencyTests(_JournalCase):
+    def _spawn_writer(self, script, name):
+        root = self.root(name)
+        proc = subprocess.Popen(
+            [sys.executable, "-c", script, str(root), str(SERVICE_DIR)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True,
+        )
+
+        def reap():
+            if proc.poll() is None:
+                proc.kill()
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+
+        self.addCleanup(reap)
+        ready, _, _ = select.select([proc.stdout], [], [], 15)
+        if not ready:
+            reap()
+            self.fail("child writer did not write in time")
+        line = proc.stdout.readline().strip()
+        if line != "written":
+            reap()
+            self.fail(f"child writer failed: {line!r}")
+        return proc, root
+
+    def test_sigkill_without_close_keeps_only_committed_records_and_locks_writer(self):
+        seed = LifeJournal.create(self.root("crash"))
+        seed.close()
+        proc, root = self._spawn_writer(CHILD_CRASH_WRITER, "crash")
+        # While the child still holds the flock, a second writer is rejected.
+        with self.assertRaises(WriterLockError):
+            LifeJournal.load(root)
+        proc.kill()  # SIGKILL, no close()
+        proc.wait(timeout=10)
+        j = self.track(LifeJournal.load(root))
+        self.assertFalse(j.locked)
+        self.assertEqual((j.last_seq, j.elapsed_ms, j.sim_ms, j.record_count), (1, 120, 120, 2))
+        self.assertEqual([m.seq for m in j.reconcile(0)], [1])
+        self.assertEqual(j.apply_world_event(tick(2, 120, 200)), "applied")
+        j.close()
+        j = self.load("crash")
+        self.assertEqual((j.last_seq, j.elapsed_ms), (2, 200))
+
+    def test_os_exit_without_close_keeps_committed_records_and_not_locked(self):
+        seed = LifeJournal.create(self.root("exitcrash"))
+        seed.close()
+        proc, root = self._spawn_writer(CHILD_EXIT_WRITER, "exitcrash")
+        proc.wait(timeout=10)
+        self.assertEqual(proc.returncode, 1)
+        j = self.track(LifeJournal.load(root))
+        self.assertFalse(j.locked)
+        self.assertEqual((j.last_seq, j.elapsed_ms, j.record_count), (1, 120, 2))
+        self.assertEqual(j.apply_world_event(tick(2, 120, 200)), "applied")
+        self.assertEqual((j.last_seq, j.elapsed_ms), (2, 200))
 
 
 if __name__ == "__main__":

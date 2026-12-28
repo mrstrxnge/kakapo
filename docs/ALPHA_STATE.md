@@ -72,7 +72,7 @@ tools/build_player.sh           # macOS-Player mit eingebettetem Build-Stamp
 cd service && python3 -m unittest discover -s tests -v   # Lebensdienst-Kern (48 Tests)
 ```
 
-Ergebnisse: EditMode **57/57**, PlayMode **21/21**, Service **48/48** (Stand vor Python-Block; Fundament-Block 29.12. in Arbeit). Player: `out/player/Kakapo.app`
+Ergebnisse: EditMode **57/57**, PlayMode **21/21**, Service **77/77** (Fundament-Block 29.12. Teil 1+Python). Player: `out/player/Kakapo.app`
 (Version 0.0.1, Stamp `54fd026`, dirty=false, 75 MB — nach Härtung + Erste-Person-Beobachter + HUD). Ein Starttest des
 gebauten Players (GUI) steht noch aus.
 
@@ -101,7 +101,7 @@ gebauten Players (GUI) steht noch aus.
 | Schreibfehler → kein falsches Erfolgsresultat, Sperre, Retry | umgesetzt | `Gate_StorageFailure_OnAccept_*`, `Gate_StorageFailure_OnComplete_*` |
 | Beobachter strikt getrennt: Layer + explizite Kollisionsmatrix, authored Layer sichtbar | umgesetzt | `Layers_ExplicitMatrix_AndMasks_*`, `AuthoredObjectOnWorldLayer_StaysVisibleInPov`, `ObserverCrossingAgentPath_DoesNotChangeExperiment`, `DynamicsManager.asset` |
 | Testskripte erkennen fehlende/übersprungene/fehlgeschlagene Pflichtprüfungen | umgesetzt | `check_test_results.py --min-total`, `run_service_tests.sh` |
-| Python: Profil-ID dauerhaft an Journal binden, Commit-Punkt/Fehlerszenarien, `accept` | in Arbeit (Subagent), danach prüfen | — |
+| Python: Profil-ID dauerhaft an Journal binden, Commit-Punkt/Fehlerszenarien, `accept` | umgesetzt, geprüft (77/77) | `profile.id`-Sperre, Append-/Snapshot-/Crash-Tests (`service/tests/test_journal.py`), `accept`-Vertragstests |
 | Unity↔Python-Durchstich (Transport, deterministischer Testdienst, WorldLink) | offen | — |
 | Abnahmetests 1–12 (Verbindungsabbruch vor Motorstart, Prozessabsturz während Bewegung, Absturz nach Speicherung vor ACK, verlorenes ACK nach späteren Ticks, doppelte/widersprüchliche Op, falsches Profil/Revision/Sitzung, beschädigte Profil-ID/Snapshot, Schreibfehler, Pause während Bewegung/GPU, Beobachter kreuzt Weg, Neustart, 20-min-Lauf) | teilweise: Pause/Beobachter/Doppelte Op/Schreibfehler lokal belegt; Prozessabsturz-/Verbindungs-/Neustart-/20-min-Fälle offen | — |
 | Player neu bauen/starten/prüfen, Abschlussbericht | offen | — |

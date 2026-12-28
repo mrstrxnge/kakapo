@@ -6,6 +6,7 @@ and Assets/Alpha/Contract/StrictJson.cs (strict JSON parser, see strict_json.py)
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from dataclasses import dataclass
@@ -33,8 +34,8 @@ MAX_TURN_DEG = 180.0
 MIN_GO_METERS = 0.05
 MAX_GO_METERS = 2.0
 
-MESSAGE_TYPES = ("observe", "propose", "result", "progress", "tick", "ack", "reconcile", "replay")
-WORLD_EVENT_TYPES = ("result", "progress", "tick")
+MESSAGE_TYPES = ("observe", "propose", "accept", "result", "progress", "tick", "ack", "reconcile", "replay")
+WORLD_EVENT_TYPES = ("result", "progress", "tick", "accept")
 ACTION_KINDS = ("schauen", "drehen", "gehen", "interagieren")
 STATUSES = ("applied", "no_effect", "aborted")
 LOADS = ("none", "present")
@@ -144,6 +145,11 @@ def message_to_dict(m: Message) -> dict:
     elif m.kind == "propose":
         d.update(frame=m.frame, pose_seq=m.pose_seq, op=m.op, action=_action_to_dict(m.action),
                  base_seq=m.base_seq)
+    elif m.kind == "accept":
+        # Canonical wire order (same as MessageWriter.ToJson on the C# side).
+        d.update(seq=m.seq, sim_ms=m.sim_ms, from_ms=m.from_ms, op=m.op,
+                 base_seq=m.base_seq, frame=m.frame, pose_seq=m.pose_seq,
+                 action=_action_to_dict(m.action))
     elif m.kind == "result":
         d.update(frame=m.frame, op=m.op, seq=m.seq, status=m.status, sim_ms=m.sim_ms,
                  sensed=_sensed_to_dict(m.sensed), pose_seq=m.pose_seq, base_seq=m.base_seq,
@@ -305,6 +311,7 @@ COMMON_FIELDS = ("v", "type", "session", "world", "revision", "line", "generatio
 SPECIFIC_FIELDS = {
     "observe": ("seq", "frame", "pose_seq", "op", "sim_ms", "remaining_ms", "image"),
     "propose": ("frame", "pose_seq", "op", "action", "base_seq"),
+    "accept": ("seq", "sim_ms", "from_ms", "op", "base_seq", "frame", "pose_seq", "action"),
     "result": ("frame", "op", "seq", "status", "sim_ms", "sensed", "pose_seq", "base_seq", "from_ms"),
     "progress": ("frame", "op", "seq", "sim_ms", "from_ms", "pose_seq", "sensed"),
     "tick": ("seq", "sim_ms", "from_ms"),
@@ -361,6 +368,19 @@ def _parse_message_value(root, embedded: bool = False) -> Message:
         m.op = r.req_id("op")
         m.action = _parse_action(r, "action")
         m.base_seq = r.req_int("base_seq", 0, MAX_SAFE_INTEGER)
+    elif kind == "accept":
+        m.seq = r.req_int("seq", 0, MAX_SAFE_INTEGER)
+        m.sim_ms = r.req_int("sim_ms", 0, MAX_SAFE_INTEGER)
+        m.from_ms = r.req_int("from_ms", 0, MAX_SAFE_INTEGER)
+        m.op = r.req_id("op")
+        m.base_seq = r.req_int("base_seq", 0, MAX_SAFE_INTEGER)
+        m.frame = r.req_id("frame")
+        m.pose_seq = r.req_int("pose_seq", 0, MAX_SAFE_INTEGER)
+        m.action = _parse_action(r, "action")
+        if m.from_ms > m.sim_ms:
+            r.bad_value("from_ms must not exceed sim_ms")
+        if m.base_seq >= m.seq:
+            r.bad_value("base_seq must be lower than seq")
     elif kind == "result":
         m.frame = r.req_id("frame")
         m.op = r.req_id("op")
@@ -425,6 +445,11 @@ def parse_message(text) -> Message:
     return _parse_message_value(parse_json(text), embedded=False)
 
 
+def to_wire(message: Message) -> str:
+    """Serialize a message in canonical wire field order (no whitespace)."""
+    return json.dumps(message_to_dict(message), separators=(",", ":"), ensure_ascii=False)
+
+
 def try_parse_message(text):
     """Return (message, None) on success or (None, ContractError) on failure."""
     try:
@@ -435,5 +460,5 @@ def try_parse_message(text):
 
 __all__ = [
     "ActionSpec", "ContractError", "ErrorCode", "ImageInfo", "Message", "Sensed",
-    "is_valid_id", "message_to_dict", "parse_message", "try_parse_message",
+    "is_valid_id", "message_to_dict", "parse_message", "to_wire", "try_parse_message",
 ]
