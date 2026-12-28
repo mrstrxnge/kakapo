@@ -604,6 +604,34 @@ namespace Alpha.Tests.PlayMode
             _refs.World.Stop();
             StringAssert.Contains("GESTOPPT", hud.StatusLine());
             StringAssert.Contains("Build", hud.HelpLine());
+            StringAssert.Contains("TESTTREIBER", hud.DriverLine());
+        }
+
+        [UnityTest]
+        public IEnumerator TestDriver_MovesAgentOnlyWhileRunning()
+        {
+            Assert.IsNotNull(_refs.Driver, "test driver missing");
+            Vector3 start = _refs.Rig.LastPose.Feet;
+            _refs.Driver.SetEnabled(true);
+            _refs.World.StartSimulation();
+            int guard = 0;
+            while (Vector3.Distance(start, _refs.Rig.LastPose.Feet) < 0.2f && guard < 400)
+            {
+                guard++;
+                yield return new WaitForFixedUpdate();
+            }
+            Assert.Less(guard, 400, "test driver did not move the agent within 8 s sim time");
+            Assert.IsNotEmpty(_refs.Driver.CurrentLabel);
+            StringAssert.Contains("AN", _refs.Hud.DriverLine());
+
+            _refs.World.Pause();
+            long simAtPause = _refs.World.Clock.SimMs;
+            Vector3 feetAtPause = _refs.Rig.LastPose.Feet;
+            yield return WaitFixed(10);
+            Assert.AreEqual(simAtPause, _refs.World.Clock.SimMs, "paused world advanced");
+            Assert.AreEqual(feetAtPause.x, _refs.Rig.LastPose.Feet.x, 1e-5f, "agent moved while paused");
+            Assert.AreEqual(feetAtPause.z, _refs.Rig.LastPose.Feet.z, 1e-5f, "agent moved while paused");
+            _refs.Driver.SetEnabled(false);
         }
 
         [UnityTest]

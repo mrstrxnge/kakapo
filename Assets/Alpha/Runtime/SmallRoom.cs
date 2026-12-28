@@ -27,6 +27,7 @@ namespace Alpha.Runtime
             public ObserverCameraController Observer;
             public Camera ObserverCamera;
             public ObserverHud Hud;
+            public TestDriver Driver;
             public PathTrail Trail;
             public GameObject Floor;
             public GameObject WallBack;
@@ -235,6 +236,12 @@ namespace Alpha.Runtime
             hud.World = world;
             hud.Observer = observer;
             refs.Hud = hud;
+
+            var driver = root.AddComponent<TestDriver>();
+            driver.World = world;
+            driver.Body = body;
+            refs.Driver = driver;
+            hud.Driver = driver;
 
             rig.BodyYawDeg = SpawnYawDeg;
             rig.HeadYawDeg = 0f;

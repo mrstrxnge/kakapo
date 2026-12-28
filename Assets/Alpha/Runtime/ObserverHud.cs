@@ -12,6 +12,7 @@ namespace Alpha.Runtime
     {
         public WorldController World;
         public ObserverCameraController Observer;
+        public TestDriver Driver;
         public bool Visible = true;
 
         public string StatusLine()
@@ -31,7 +32,15 @@ namespace Alpha.Runtime
         public string HelpLine()
         {
             return "Build " + BuildStamp.Summary() + " · WASD = Laufen · Shift = Sprint · Maus = Umsehen · Esc = Maus lösen · " +
-                   "P = Start/Pause · F3 = Pfad · F1 = HUD";
+                   "P = Start/Pause · T = Testtreiber · F3 = Pfad · F1 = HUD";
+        }
+
+        public string DriverLine()
+        {
+            if (Driver == null) return "TESTTREIBER (T): nicht verdrahtet";
+            if (!Driver.Enabled) return "TESTTREIBER (T): aus";
+            string what = string.IsNullOrEmpty(Driver.CurrentLabel) ? "wartet …" : Driver.CurrentLabel;
+            return "TESTTREIBER (T): AN · " + what;
         }
 
         private void Update()
@@ -49,6 +58,8 @@ namespace Alpha.Runtime
             style.fontSize = 12;
             style.normal.textColor = new Color(0.86f, 0.86f, 0.86f);
             GUI.Label(new Rect(16f, 36f, 1600f, 20f), HelpLine(), style);
+            style.normal.textColor = Driver != null && Driver.Enabled ? new Color(1f, 0.85f, 0.2f) : new Color(0.7f, 0.7f, 0.7f);
+            GUI.Label(new Rect(16f, 56f, 1600f, 20f), DriverLine(), style);
         }
     }
 }
