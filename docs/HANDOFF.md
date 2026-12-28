@@ -14,8 +14,8 @@ Operationssemantik, echter Unity↔Python-Durchstich, Prozess-Kill-Fälle).
   `main` ist ggf. 1–2 Commits vor `origin` → im User-Turn pushen (Subagenten-Turns blockieren `git push`).
 - Verifiziert zuletzt: **EditMode 65/65**, **PlayMode 22/22** (Editor + echtes Metal),
   **Service 78/78** (unittest; Pflicht-Minima: 65 / 22 / 78 in `tools/`).
-- Player `out/player/Kakapo.app`: Stamp **`2a2b781`**, dirty=false — gebaut **vor** den STOP-Fixes
-  (Testtreiber T, HUD, Observer) → nach dem Push neu bauen (`tools/build_player.sh`, vorher committen).
+- Player `out/player/Kakapo.app`: Stamp **`f84d260`**, dirty=false, 75 MB — nach den STOP-Fixes gebaut,
+  gestartet (open -g, Log sauber).
   Bedienung: WASD/Maus/Shift (Erste-Person-Beobachter), P Start/Pause, T Testtreiber (aktuell noch
   direkter Motorzugriff → wird mit WorldLink umgestellt), F3 Pfad, F1 HUD, Esc Cursor lösen.
 
@@ -102,8 +102,8 @@ Offizielle Unity-Skills (Unity-Technologies/skills, Unity Companion License) lie
   Append-/Snapshot-Fehlerfälle, Truncated-Tail, Middle-Corruption, Subprozess-Crash; strenge
   Op-Semantik (accept einmal, ein offener Op, progress/result nur mit Reservierung, redelivery nur
   gleiche seq); 7 Flow-Fälle.
-- **Player**: zuletzt gebaut mit Stamp `2a2b781` (dirty=false, 75 MB, Bundle `com.mrstrxnge.Kakapo`
-  0.0.1), gestartet, Log sauber — **vor** den STOP-Fixes → neu bauen.
+- **Player**: gebaut mit Stamp `f84d260` (dirty=false, 75 MB, Bundle `com.mrstrxnge.Kakapo` 0.0.1)
+  nach den STOP-Fixes, gestartet, Log sauber; GUI-Abnahme durch Lukas steht aus.
 
 ## Entscheidungen (nicht neu verhandeln)
 
