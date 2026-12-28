@@ -40,7 +40,7 @@ bytegleiche PNGs; begrenzter Bildpuffer verwirft veraltete Anfragen.
 | --- | --- |
 | T01 | teilweise: Einzelschreiber-Sperre im Python-Dienst (flock + In-Prozess-Registry, geschlossener Schreiber terminal); doppelte Öffnung in Unity offen (D) |
 | T02 | teilweise: Pose/Bild gleiche Aufnahme nach Drehung; Gefälle, negative Koordinaten, Kamera während Bewegung offen |
-| T03 | teilweise: Debug-Marker/Observer-Diagnose nicht im POV, Beobachterblick ohne Wirkung; HUD/Chat offen (E) |
+| T03 | teilweise: Debug-Marker/Observer-Diagnose nicht im POV, Beobachterblick ohne Wirkung; HUD mit Status/Build-Stamp vorhanden (Chat offen, E) |
 | T04 | teilweise: dünne Wand blockiert, gemessene Teilstrecke, Folgeauftrag; versetzter Collider/Teilpfad offen |
 | T05 | offen (zwei Etagen, Treppen) |
 | T06, T07 | offen (Phase C: Gegenstand, Tragen, Ablage, Negativfälle) |
@@ -72,7 +72,7 @@ tools/build_player.sh           # macOS-Player mit eingebettetem Build-Stamp
 cd service && python3 -m unittest discover -s tests -v   # Lebensdienst-Kern (48 Tests)
 ```
 
-Ergebnisse: EditMode **50/50**, PlayMode **16/16**, Service **48/48** (nach Härtung). Player: `out/player/Kakapo.app`
+Ergebnisse: EditMode **50/50**, PlayMode **18/18**, Service **48/48** (nach Härtung + Erste-Person-Beobachter). Player: `out/player/Kakapo.app`
 (71 MB, Version 0.0.1, Stamp `797643a`, dirty=false — vor der Härtung gebaut). Ein Starttest des gebauten Players
 (GUI) steht noch aus.
 
@@ -88,7 +88,8 @@ Ergebnisse: EditMode **50/50**, PlayMode **16/16**, Service **48/48** (nach Här
 | P0-6 defensive Kopien / unveränderliche Ablage | umgesetzt (C# + Python) | `HardeningGateTests.P0_6_JournalAndPendingResult_AreDefensiveCopies`; Service `test_stored_records_are_immutable` |
 | P0-7 gemeinsamer Unity↔Python-Durchstich (H3) | offen | — |
 | P1 Checkpoint atomar/validiert, Readback-Lifecycle, Physik-Pause, Abschluss-Pose, Gate-Validierung | umgesetzt (C#) | PlayMode-Tests (`Checkpoint_SaveTwice_*`, `Checkpoint_ForeignBinding_*`, `Checkpoint_Restore_KeepsBodyYawInEyePose`, `CancelPending_*`, `BoundedBuffers_RejectRequestsWhenPipelineIsFull`, `PausedWorld_AlsoFreezesDynamicPhysics`), `AppendProgress_WithNegativePose_IsRejected` |
-| P1 Profilidentität/Journal-Commit-Punkt (Python), P2-Hygiene (Layer, Builder, CI-Exit, HUD) | offen | — |
+| P1 Profilidentität/Journal-Commit-Punkt (Python), P2-Hygiene (Layer, Builder, CI-Exit) | offen | — |
+| HUD (Status/Build-Stamp), Erste-Person-Beobachter (Input System DefaultActions, CharacterController, Shift-Sprint) | umgesetzt | `Hud_ShowsState_StartPauseStop`, `Observer_FirstPerson_StandsWalksLooksSprints_CollidesWithWalls` |
 
 ## Nächste Schritte
 

@@ -170,6 +170,33 @@ Gemeinsame Bindung: `v=1`, `type`, `session`, `world`, `revision`, `line`, `gene
 - Offen: Profilidentität gegen Journal binden (P1-5), Commit-Punkt/Fehlerszenarien (P1-6),
   Transport/Handshake zum Gate, Verdichtung, Selbstbezeichnung (T22), Modelladapter.
 
+## Beobachter: Erste-Person-Steuerung (Input System + CharacterController)
+
+- Der Mensch steht als normaler Erste-Person-Läufer im Raum: `CharacterController` (Höhe 1,8 m,
+  Radius 0,3 m) als Unity-Standardmotor — dasselbe Bauteil wie beim Agentenkörper — mit Kind
+  `ObserverView` auf Augenhöhe (1,65 m). Gehen 3 m/s (WASD relativ zur Blickrichtung), Sprint
+  6 m/s (Shift), Schwerkraft −9,81 m/s², Kollision mit Boden, Tisch, Wänden und Körper; Absturz
+  unter −2 m → Respawn am Startpunkt.
+- Eingabe über das offizielle **Input System** (`com.unity.inputsystem`, in Unity 6.7 eingebaut,
+  `activeInputHandler: 1` = nur neues System; kein `UnityEngine.Input` mehr) und die
+  dokumentierte Standard-Action-Datei des Pakets: `Assets/InputSystem_Actions.inputactions`
+  (Player-Map: Move, Look, Jump, Sprint, …), erzeugt aus dem Paket-Template und als
+  projektweite Actions gesetzt (`InputSystem.actions`; Menüpunkt „Create and assign a default
+  project-wide Action Asset" entspricht `tools/setup_input_actions.sh`). Gelesen wird über
+  `InputSystem.actions.FindAction("Move"/"Look"/"Sprint")` (Input System Quickstart).
+- Mausblick: Cursor beim Start gefangen; Maus-Delta × 0,12°/px; Pitch auf ±89° begrenzt;
+  Esc löst den Cursor, Linksklick fängt ihn wieder. P Start/Pause, F3 Pfad, F1 HUD.
+- HUD (`ObserverHud`, IMGUI auf dem Bildschirm, nie im Augenbild): Statuszeile
+  „Kakapo 0.0.1 · BEREIT/LÄUFT/PAUSIERT/GESTOPPT · sim … s · seq … · pose …" plus Build-Stamp
+  und Tastenhinweis — damit ist sichtbar, ob P die Simulation gestartet hat.
+- Trennung bleibt: Beobachterbewegung ändert weder Augenbild noch Körperpose noch Sim-Zeit
+  (`ObserverMovement_DoesNotChangePov_OrSimulation`);
+  `Observer_FirstPerson_StandsWalksLooksSprints_CollidesWithWalls` prüft Stehen, 3 m/s, 6 m/s
+  Sprint, Wandkollision, Yaw/Pitch-Regel.
+- Quellen: Input System Quickstart/Standard-Actions (`docs.unity3d.com/Packages/com.unity.inputsystem`),
+  Starter Assets First-Person (Unity, Asset Store; nur als Referenz für Aufbau und Werte, nicht
+  eingebunden, da nicht per UPM verfügbar), CharacterController-Motor (Unity ScriptReference).
+
 ## Härtung nach unabhängiger Fundament-Abnahme (28.12.2026)
 
 - **Eine Gate-Sperre** (`_lockCode` ∈ {None, ProtocolConflict, ReconcileConflict}; `GateState.Locked`):

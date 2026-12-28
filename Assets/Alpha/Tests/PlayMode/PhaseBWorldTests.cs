@@ -339,6 +339,52 @@ namespace Alpha.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator Observer_FirstPerson_StandsWalksLooksSprints_CollidesWithWalls()
+        {
+            ObserverCameraController obs = _refs.Observer;
+            var cc = obs.GetComponent<CharacterController>();
+            Assert.IsNotNull(cc, "observer needs a CharacterController (Unity's standard motor)");
+            Assert.IsTrue(cc.enabled);
+            Assert.IsNotNull(obs.View, "observer view (pitch) missing");
+
+            // gravity puts the feet on the floor, the view stays at eye height
+            for (int i = 0; i < 20; i++) { obs.MoveFor(0.02f, Vector2.zero, false); yield return null; }
+            Assert.Greater(obs.transform.position.y, -0.05f, "observer fell through the floor");
+            Assert.Less(obs.transform.position.y, 0.1f, "observer is not standing on the floor");
+            Assert.AreEqual(1.65f, obs.View.localPosition.y, 1e-3f, "eye height");
+
+            // walks along the look direction at 3 m/s
+            obs.Teleport(new Vector3(-1.6f, 0.02f, -1.2f));
+            obs.SetLook(180f, 0f); // facing -Z
+            Vector3 pWalk = obs.transform.position;
+            for (int i = 0; i < 25; i++) obs.MoveFor(0.02f, new Vector2(0f, 1f), false); // 0.5 s -> 1.5 m
+            Assert.AreEqual(-2.7f, obs.transform.position.z, 0.12f, "walk speed 3 m/s over 0.5 s");
+            Assert.AreEqual(pWalk.x, obs.transform.position.x, 1e-3f, "observer drifted sideways");
+
+            // sprint is twice as fast
+            obs.Teleport(new Vector3(-1.6f, 0.02f, -1.2f));
+            obs.SetLook(0f, 0f);
+            for (int i = 0; i < 25; i++) obs.MoveFor(0.02f, new Vector2(0f, 1f), true); // 0.5 s -> 3.0 m
+            Assert.AreEqual(1.8f, obs.transform.position.z, 0.15f, "sprint speed 6 m/s over 0.5 s");
+
+            // the closed wall stops the observer
+            obs.Teleport(new Vector3(1.5f, 0.02f, 2.2f));
+            obs.SetLook(0f, 0f);
+            for (int i = 0; i < 60; i++) obs.MoveFor(0.02f, new Vector2(0f, 1f), true);
+            Assert.Less(obs.transform.position.z, 2.75f, "observer walked through the closed wall");
+            Assert.Greater(obs.transform.position.z, 2.35f, "observer should stand at the wall");
+
+            // mouse look: yaw follows the horizontal delta, pitch is clamped
+            obs.SetLook(0f, 0f);
+            obs.MoveLook(new Vector2(200f, 0f));
+            Assert.AreEqual(200f * obs.LookSensitivity, obs.YawDeg, 1e-2f);
+            obs.MoveLook(new Vector2(0f, 100000f));
+            Assert.AreEqual(-89f, obs.PitchDeg, 1e-3f, "pitch clamp (mouse up = look up)");
+            obs.MoveLook(new Vector2(0f, -100000f));
+            Assert.AreEqual(89f, obs.PitchDeg, 1e-3f, "pitch clamp (mouse down = look down)");
+        }
+
+        [UnityTest]
         public IEnumerator ThinWall_BlocksWalk_ReportsMeasuredDistance_ThenNewDirectionWorks()
         {
             SmallRoom.MakeBox(_refs.Root.transform, "TestThinWall", new Vector3(0f, 1.0f, -0.55f), new Vector3(2.4f, 2.0f, 0.02f), new Color(0.9f, 0.9f, 0.9f), 0);
@@ -421,6 +467,24 @@ namespace Alpha.Tests.PlayMode
             Assert.IsTrue(f1.Ok, f1.Error ?? "frame 1 failed");
             Assert.IsTrue(f2.Ok, f2.Error ?? "frame 2 failed");
             Assert.AreEqual(0, _refs.Eyes.InFlight);
+        }
+
+        [UnityTest]
+        public IEnumerator Hud_ShowsState_StartPauseStop()
+        {
+            ObserverHud hud = _refs.Hud;
+            Assert.IsNotNull(hud, "observer HUD missing");
+            StringAssert.Contains("BEREIT", hud.StatusLine());
+            StringAssert.Contains("Kakapo", hud.StatusLine());
+            _refs.World.StartSimulation();
+            yield return WaitFixed(2);
+            StringAssert.Contains("LÄUFT", hud.StatusLine());
+            StringAssert.Contains("sim ", hud.StatusLine());
+            _refs.World.Pause();
+            StringAssert.Contains("PAUSIERT", hud.StatusLine());
+            _refs.World.Stop();
+            StringAssert.Contains("GESTOPPT", hud.StatusLine());
+            StringAssert.Contains("Build", hud.HelpLine());
         }
 
         [UnityTest]

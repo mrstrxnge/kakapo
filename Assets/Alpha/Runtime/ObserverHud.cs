@@ -1,0 +1,54 @@
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+namespace Alpha.Runtime
+{
+    /// <summary>
+    /// Observer-only status HUD (IMGUI on the screen). The eye camera renders into a private
+    /// RenderTexture, so nothing drawn here can ever appear in the POV. Shows build, state,
+    /// simulation time and sequences so start/pause/stop are visible at a glance.
+    /// </summary>
+    public sealed class ObserverHud : MonoBehaviour
+    {
+        public WorldController World;
+        public ObserverCameraController Observer;
+        public bool Visible = true;
+
+        public string StatusLine()
+        {
+            if (World == null) return "Kakapo — kein Welt-Controller";
+            string state;
+            if (World.Running) state = "LÄUFT";
+            else if (World.Paused) state = "PAUSIERT";
+            else if (World.Stopped) state = "GESTOPPT";
+            else state = "BEREIT (P = Start)";
+            float seconds = World.Clock.SimMs / 1000f;
+            long poseSeq = World.Rig != null ? World.Rig.PoseSeq : 0;
+            return "Kakapo " + BuildStamp.Version + " · " + state + " · sim " + seconds.ToString("0.00") +
+                   " s · seq " + World.WorldSeq + " · pose " + poseSeq;
+        }
+
+        public string HelpLine()
+        {
+            return "Build " + BuildStamp.Summary() + " · WASD = Laufen · Shift = Sprint · Maus = Umsehen · Esc = Maus lösen · " +
+                   "P = Start/Pause · F3 = Pfad · F1 = HUD";
+        }
+
+        private void Update()
+        {
+            var kb = Keyboard.current;
+            if (kb != null && kb.f1Key.wasPressedThisFrame) Visible = !Visible;
+        }
+
+        private void OnGUI()
+        {
+            if (!Visible) return;
+            var style = new GUIStyle(GUI.skin.label) { fontSize = 16 };
+            style.normal.textColor = Color.white;
+            GUI.Label(new Rect(16f, 12f, 1600f, 24f), StatusLine(), style);
+            style.fontSize = 12;
+            style.normal.textColor = new Color(0.86f, 0.86f, 0.86f);
+            GUI.Label(new Rect(16f, 36f, 1600f, 20f), HelpLine(), style);
+        }
+    }
+}

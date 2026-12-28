@@ -26,6 +26,7 @@ namespace Alpha.Runtime
             public EyeSensor Eyes;
             public ObserverCameraController Observer;
             public Camera ObserverCamera;
+            public ObserverHud Hud;
             public PathTrail Trail;
             public GameObject Floor;
             public GameObject WallBack;
@@ -141,12 +142,32 @@ namespace Alpha.Runtime
             sensor.Rig = rig;
             refs.Eyes = sensor;
 
-            // Observer camera (separate from the eyes)
+            // Observer: a first-person walker (CharacterController + mouse look + sprint),
+            // separate from the agent's eyes. Feet stand in the room, the view child sits at eye height.
             var observerGo = new GameObject("ObserverCamera");
             observerGo.transform.SetParent(root.transform, false);
-            observerGo.transform.position = new Vector3(2.2f, 2.2f, -2.6f);
-            observerGo.transform.rotation = Quaternion.LookRotation(new Vector3(0f, 0.7f, 1.2f) - observerGo.transform.position, Vector3.up);
-            var observerCam = observerGo.AddComponent<Camera>();
+            Vector3 observerFeet = new Vector3(1.7f, 0.02f, -2.4f);
+            observerGo.transform.position = observerFeet;
+            var observerCc = observerGo.AddComponent<CharacterController>();
+            observerCc.height = 1.8f;
+            observerCc.radius = 0.30f;
+            observerCc.center = new Vector3(0f, 0.9f, 0f);
+            observerCc.stepOffset = 0.25f;
+            observerCc.skinWidth = 0.02f;
+            observerCc.minMoveDistance = 0f;
+
+            var viewGo = new GameObject("ObserverView");
+            viewGo.transform.SetParent(observerGo.transform, false);
+            viewGo.transform.localPosition = new Vector3(0f, 1.65f, 0f);
+            Vector3 eyePoint = observerFeet + Vector3.up * 1.65f;
+            Vector3 aimPoint = new Vector3(0f, 0.7f, 1.2f);
+            Vector3 aimDir = aimPoint - eyePoint;
+            float observerYaw = Mathf.Atan2(aimDir.x, aimDir.z) * Mathf.Rad2Deg;
+            float observerPitch = -Mathf.Atan2(aimDir.y, new Vector2(aimDir.x, aimDir.z).magnitude) * Mathf.Rad2Deg;
+            observerGo.transform.rotation = Quaternion.Euler(0f, observerYaw, 0f);
+            viewGo.transform.rotation = Quaternion.Euler(observerPitch, observerYaw, 0f);
+
+            var observerCam = viewGo.AddComponent<Camera>();
             observerCam.fieldOfView = 55f;
             observerCam.nearClipPlane = 0.05f;
             observerCam.farClipPlane = 80f;
@@ -156,11 +177,12 @@ namespace Alpha.Runtime
             observerCam.depth = 0f;
             observerCam.allowHDR = false;
             observerCam.allowMSAA = false;
-            observerGo.AddComponent<AudioListener>();
+            viewGo.AddComponent<AudioListener>();
             refs.ObserverCamera = observerCam;
 
             var observer = observerGo.AddComponent<ObserverCameraController>();
             observer.Cam = observerCam;
+            observer.View = viewGo.transform;
             refs.Observer = observer;
 
             // Observer-only debug marker: right in the spawn view, must never appear in the POV.
@@ -204,6 +226,11 @@ namespace Alpha.Runtime
             world.LineId = LineId;
             refs.World = world;
             observer.World = world;
+
+            var hud = observerGo.AddComponent<ObserverHud>();
+            hud.World = world;
+            hud.Observer = observer;
+            refs.Hud = hud;
 
             rig.BodyYawDeg = SpawnYawDeg;
             rig.HeadYawDeg = 0f;
