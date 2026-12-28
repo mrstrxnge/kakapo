@@ -12,7 +12,7 @@ Repo: https://github.com/mrstrxnge/kakapo
 - Plattform: macOS Standalone (arm64), Editor PlayMode-Tests mit Metal
 - `Alpha.Contract` (engine-frei): Vertrag v1, striktes JSON, Gate-Zustandsmaschine
 - `Alpha.Runtime` (Unity): kleiner Raum, Körper, Augenbild, Beobachter, Pause/Stop, Checkpoint, Pfad
-- `service/` (Python): Lebensdienst-Kern (Vertrag, Journal, Zeitkonto, Reconcile, atomare Ablage)
+- `service/` (Python, geplant): Lebensdienst-Kern (Vertrag, Journal, Zeitkonto, Reconcile, atomare Ablage)
 
 Phasenstand, Abnahmematrix und offene Punkte: `docs/ALPHA_STATE.md`.
 Entscheidungen und Vertragsdetails: `docs/DECISIONS.md`.
@@ -24,5 +24,4 @@ tools/run_editmode_tests.sh   # Vertrag/Fixtures/Gate, headless (40 Tests)
 tools/run_playmode_tests.sh   # Raum/Physik/Rendering im Editor (11 Tests)
 tools/build_scene.sh          # Assets/Alpha/Scenes/SmallRoom.unity neu erzeugen
 tools/build_player.sh         # out/player/Kakapo.app mit Build-Stamp
-cd service && python3 -m unittest discover -s tests -v
 ```
