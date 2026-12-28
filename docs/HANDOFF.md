@@ -4,11 +4,12 @@ Ziel: Clean-Room-Neubau eines autonomen Agenten in Unity nach `docs/UNITY_ALPHA_
 (Vorgänger BlenderMind, `6ddc3477`). A + B umgesetzt, D-Kern (Python) umgesetzt; C, D-Verdrahtung, E, F offen.
 
 ## Jetzt
-- Repo: https://github.com/mrstrxnge/kakapo · `main` (dieses Doc ist der jüngste Commit; davor `fad9de8`).
+- Repo: https://github.com/mrstrxnge/kakapo · `main` (dieses Doc ist der jüngste Commit).
 - Arbeitsort: `~/Developer/kakapo` (nicht iCloud). Arbeitsbaum sauber.
-- Verifiziert zuletzt: EditMode **40/40** (nach Ordner-Umzug), PlayMode **11/11** (Editor + Metal),
-  Service **35/35** (unittest, 0,37 s), Player-Build ok: `out/player/Kakapo.app` (71 MB, Stamp `fad9de8`,
-  dirty=false). App gestartet (`open -g`, PID 42759), Metal 1920×1080, Log ohne Fehler.
+- Verifiziert zuletzt: EditMode **50/50**, PlayMode **16/16** (Editor + Metal), Service **48/48** (unittest, 0,5 s).
+- Härtung nach unabhängiger Fundament-Abnahme (28.12.2026): **P0-1…P0-6 umgesetzt** (C# + Python, Tests oben).
+  Der Player `out/player/Kakapo.app` (Stamp `797643a`) stammt von **vor** der Härtung → neu bauen.
+- App-Start geprüft (open -g, Metal 1920×1080, Log ohne Fehler); GUI-Bedienung im Player steht aus.
 - Alle Angaben waren beim Schreiben wahr und sind vor erneutem Handeln zu prüfen.
 
 ## Architektur (Loop)
@@ -36,10 +37,16 @@ export PATH="$HOME/.unity/bin:$PATH"                    # Unity CLI 1.0.1 (~/.un
 Offizielle Unity-Skills (Unity-Technologies/skills, Unity Companion License) liegen unter `~/.hermes/skills/unity/`.
 
 ## Verifizierte Ergebnisse
-- **A**: Vertrag v1 + Fixtures + Gate; 40/40 EditMode (striktes JSON, Nachrichtenregeln, Sitzung/Generation/op/seq, Frist, ACK/Reconcile, Pause/Stop/Resume).
-- **B**: 11/11 PlayMode — u. a. POV nach 90°-Drehung ≠ Beobachterbild; Stop bei 0,4 m eines 2,0-m-Auftrags → Checkpoint enthält nur Pose/Zeit/Seq (kein Ziel), Restore stellt Pose/`pose_seq`/Uhr/`world_seq` wieder her; Debug-Marker 0 Pixel im POV, > 10 im Beobachterbild; async/sync-Readback bytegleich; dünne Wand blockiert (`aborted`, `blocked`) mit gemessener Strecke, Folgeauftrag andere Richtung gelingt; Pause friert Zeit/Pose/Bild, unterbrochener Auftrag läuft nicht weiter.
-- **Player**: `BUILD_RESULT Succeeded errors=0`, Bundle `com.mrstrxnge.Kakapo`, Version 0.0.1, Stamp `{"version":"0.0.1","git":"fad9de8","dirty":false}`. GUI-Bedienung im Player noch nicht abgenommen (nur Prozessstart/Log geprüft).
-- **Service**: 35/35 (15 Vertrag inkl. aller Fixtures, 20 Journal: Lücke/Duplikat/Konflikt/Zeitkonto 200 ms/Reconcile/atomare Ablage/Corruption/flock).
+- **Review-Härtung** (28.12.2026): P0-1 zentrale Gate-Sperre (`GateState.Locked`), P0-2 kein Wiederaufnehmen
+  unfertiger Aufträge (`ConfirmReconciled` verweigert bis `CompleteOperation`), `ServicePaused` beachtet,
+  P0-3 terminaler Python-Schreiber + Registry, P0-4 ein Endergebnis je op + Start-Tick `seq 0` (0→0 ms),
+  P0-5 ACK nur für `result`, Lost-ACK-Replay auch bei späteren Ticks, P0-6 unveränderliche Ablage/Klone;
+  P1: Checkpoint atomar/validiert, Readback-Lifecycle, Physik-Pause (`simulationMode=Script`),
+  Abschluss-Pose, Gate-Validierung ausgehender Nachrichten. Details: `docs/DECISIONS.md` Abschnitt „Härtung".
+- **A**: Vertrag v1 + Fixtures + Gate; 50/50 EditMode.
+- **B**: 16/16 PlayMode — u. a. POV nach 90°-Drehung ≠ Beobachterbild; Stop bei 0,4 m eines 2,0-m-Auftrags → Checkpoint enthält nur Pose/Zeit/Seq (kein Ziel), Restore stellt Pose/`pose_seq`/Uhr/`world_seq` wieder her; Debug-Marker 0 Pixel im POV, > 10 im Beobachterbild; async/sync-Readback bytegleich; dünne Wand blockiert (`aborted`, `blocked`); Pause friert Zeit/Pose/Bild und dynamische Kisten; CancelPending verwirft laufende Aufnahmen; Checkpoint-Backup/Fremdbindung/yaw-Augenpose.
+- **Player**: `BUILD_RESULT Succeeded errors=0`, Bundle `com.mrstrxnge.Kakapo`, Version 0.0.1, Stamp `797643a` (vor der Härtung). GUI-Bedienung im Player noch nicht abgenommen.
+- **Service**: 48/48 (Vertrag inkl. aller Fixtures; Journal: Lücke/Duplikat/Konflikt/Zeitkonto 200 ms/Reconcile/atomare Ablage/Corruption/flock+Registry/terminale Schließung/op-Ende/Start-Tick/Immutable/Lost-ACK).
 
 ## Entscheidungen (nicht neu verhandeln)
 - Unity **6000.7.1f1** (LTS, `d6f3d73be958`), Built-in-RP, Gamma, Legacy Input, `test-framework` 1.9.0, `ai.navigation` 2.0.17.
@@ -53,10 +60,16 @@ Offizielle Unity-Skills (Unity-Technologies/skills, Unity Companion License) lie
 - Subagenten erlaubt; deren Ergebnis-Turns blockieren `git push` (unattended) → lokal committen, Push im User-Turn.
 
 ## Offene Fäden / nächster Schritt
-1. **Phase C**: Gegenstand beweglich/fest (sichtgleich, Inspector-Eigenschaft), Auswahl Blickmitte + Reichweite + Sicht, kinematisch geführtes Tragen + Tragvolumen, Ablage; `interagieren` in `BodyController` freischalten; Tests T06/T07; Prefab-Assets Körper/Gegenstand.
-2. **D**: `WorldGate` in `WorldController` verdrahten (Fenster → `BodyCommand`, `progress`/`result`, ACK, Pause/Resume/Stop), Weltjournal persistent, Transport + Handshake, Python-Dienst anbinden (Fixtures als beidseitiger Test).
-3. **E/F**: Modelladapter (lokales Vision-Modell), Kontextbudget, Chat, Diagnosezähler; F3/F4-Diagnose, HUD, Build-Stamp-Anzeige; Player-Abnahme.
-4. Kleinigkeit: Player-Starttest (P = Simulation starten) steht aus.
+1. **H3 (P0-7)**: minimaler End-to-End-Durchstich Unity ↔ Python über einen simplen lokalen Transport:
+   `WorldGate` in `WorldController` verdrahten (Start-Tick, Fenster → `BodyCommand`, `progress`/`result`,
+   ACK, Pause/Resume/Stop), Weltjournal/op-Reservierung persistent (vor Motorstart op sichern), erst dann senden;
+   Kill/Restart an definierten Grenzen, verlorene ACKs, falsche Bindung, veraltete Vorschläge einspeisen.
+2. **P1-5/P1-6 (Python)**: Profilidentität gegen Journal binden; Commit-Punkt/Snapshot-Fehlerfälle (evtl. sqlite3).
+3. **P2-Hygiene**: explizite Welt-Layer (Default-only-EyeMask blendet User-Layer aus), Builder nur Testszene,
+   CI-Exit/Skip/Kommazahl-Prüfung, HUD mit Build-Stamp, Modul-Docstrings „BlenderMind" bereinigen.
+4. **Player neu bauen** (Stamp nach Härtung) und GUI-Starttest (P = Simulation).
+5. Danach erst **Phase C**: Gegenstand beweglich/fest (sichtgleich), generische Interaktion, Tragen/Ablage; T06/T07.
+   Dann E (Modelladapter/Chat/Kontextbudget) und F (Abnahme, H4: frischer Checkout, alle Tests, 20-min-Lauf).
 
 ## Skills
 `unity-cli-project` (+ `references/blendermind-alpha.md`), `unity-cli`, `unity-pipeline`, `fix-3d-physics-collisions`, `light-scene`, `initialize-ai-navigation`, `create-ui`, `new-unity-project`; für neue Features `superpowers:brainstorming`/`test-driven-development`.
