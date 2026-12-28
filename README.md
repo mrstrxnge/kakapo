@@ -7,20 +7,21 @@ Clean-Room: keine alten Python-Module, Karten, Profile, Prompts oder Assets übe
 
 - Editor fixiert: **Unity 6000.7.1f1** (Revision `d6f3d73be958`, LTS, 2026-12-17)
 - Renderpipeline: **Built-in** (kein URP/HDRP), Farbe: Gamma (`m_ActiveColorSpace: 0`)
-- Pakete: `com.unity.test-framework 1.4.6`, `com.unity.ai.navigation 2.0.17`
-- Plattform: macOS Standalone (arm64), Editor-Workflow
-- Projektsprache: C# (Assembly `Alpha.Contract` engine-frei), Lebensdienst später als separater Prozess
+- Pakete: `com.unity.test-framework` (1.9.0 aufgelöst), `com.unity.ai.navigation 2.0.17`
+- Plattform: macOS Standalone (arm64), Editor PlayMode-Tests mit Metal
+- `Alpha.Contract` (engine-frei): Vertrag v1, striktes JSON, Gate-Zustandsmaschine
+- `Alpha.Runtime` (Unity): kleiner Raum, Körper, Augenbild, Beobachter, Pause/Stop, Checkpoint, Pfad
+- `service/` (Python): Lebensdienst-Kern (Vertrag, Journal, Zeitkonto, Reconcile, atomare Ablage)
 
-Details: `docs/DECISIONS.md`, `docs/ALPHA_STATE.md`.
+Phasenstand, Abnahmematrix und offene Punkte: `docs/ALPHA_STATE.md`.
+Entscheidungen und Vertragsdetails: `docs/DECISIONS.md`.
 
-## Tests (headless)
-
-```
-tools/run_editmode_tests.sh
-```
-
-## Bauen
+## Tests und Werkzeuge
 
 ```
-tools/build_player.sh
+tools/run_editmode_tests.sh   # Vertrag/Fixtures/Gate, headless (40 Tests)
+tools/run_playmode_tests.sh   # Raum/Physik/Rendering im Editor (11 Tests)
+tools/build_scene.sh          # Assets/Alpha/Scenes/SmallRoom.unity neu erzeugen
+tools/build_player.sh         # out/player/BlenderMindAlpha.app mit Build-Stamp
+cd service && python3 -m unittest discover -s tests -v
 ```

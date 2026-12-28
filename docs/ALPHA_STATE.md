@@ -1,0 +1,90 @@
+# Alpha 0.0.1 — Arbeitsstand
+
+Stand 2026-12-28. Ausgangspapier: `docs/UNITY_ALPHA_HANDOFF.md` (BlenderMind `6ddc3477`).
+Entscheidungen und Vertragsdetails: `docs/DECISIONS.md`.
+
+## Phasen (Handoff Kapitel 15)
+
+| Phase | Stand | Beleg |
+| --- | --- | --- |
+| A · Vertrag und Projekt | **Kern umgesetzt** — Unity 6000.7.1f1 fixiert, Built-in-RP, Testdomäne, reproduzierbarer Build, Vertrag v1 mit striktem JSON, Fixtures, Gate-Zustandsmaschine, virtuelle Uhr, Negativfälle | 40 EditMode-Tests grün; `docs/contract/`; `tools/build_player.sh` |
+| B · Bewegung und Bilder | **umgesetzt** — Raum, validierter Spawn, Körper (CharacterController), Augenbild (AsyncGPUReadback + PNG), Beobachterkamera, Start/Pause/Stop, temporärer Pose-Checkpoint, einfache Wegdiagnose (F3) | 11 PlayMode-Tests grün (echte Physik, echtes Metal-Rendering) |
+| C · Reale Folge | offen — beweglicher/fester Gegenstand, Tragvolumen, Ablage, `interagieren` | — |
+| D · Lebensdienst und Persistenz | **teilweise** — Python-Kern unter `service/` (Vertrag, Journal, Zeitkonto, Reconcile, atomare Ablage, Einzelschreiber); **Gate noch nicht an die Szene verdrahtet**, kein Transport, keine echte Weltjournal-Persistenz | `service/` Tests |
+| E · Freie Modellentscheidung | offen — Modelladapter, echtes Vision-Modell, Chat, Kontextbudget | — |
+| F · Alpha-Abnahme | offen — Player-Test, Kontrollvarianten, Messbericht, Freigabe | Player baut (71 MB, Stamp `37b6ba6`, dirty=false) |
+
+## Erster Arbeitsauftrag (Kapitel 15) — die zwei geforderten Prüfungen
+
+1. *„Ein Test muss das Bild nach einer Drehung von der Beobachteransicht unterscheiden."*
+   → `PhaseBWorldTests.Turn90_ChangesPov_AndPovDiffersFromObserverView_PoseAndImageBound`:
+   dreht den Körper real um 90°, vergleicht POV vorher/nachher und mit einem echten
+   Beobachter-Render (448×336, Metal), prüft zusätzlich die Bindung Frame ↔ Pose (`pose_seq`,
+   `sim_ms`, Lage/Drehung der Augenkamera).
+2. *„Ein zweiter muss mitten im Weg stoppen und die erreichte Pose ohne Zielvorgriff im
+   temporären Checkpoint wiederfinden."*
+   → `PhaseBWorldTests.Stop_MidWalk_SavesReachedPose_CheckpointRestoresIt_NoGoal`:
+   stoppt nach ~0,4 m eines 2,0-m-Auftrags, prüft `aborted` mit gemessener Teilstrecke,
+   liest den Checkpoint (nur Pose/Zeit/Sequenz; kein `goal`/`target`/`distance`), stört die
+   Pose und lädt den Checkpoint zurück (Pose, `pose_seq`, Uhr, `world_seq` stimmen).
+
+Zusätzlich abgedeckt: Debug-Marker nie im POV, aber im Beobachterbild (T03-Teil);
+Beobachterbewegung ändert POV/Simulation nicht; Pause friert Zeit/Pose/Bild und ein
+unterbrochener Auftrag läuft nicht weiter (T08-Teil); dünne Wand blockiert mit gemessener
+Strecke, Folgeauftrag in anderer Richtung gelingt (T04-Teil); async/sync-Readback liefern
+bytegleiche PNGs; begrenzter Bildpuffer verwirft veraltete Anfragen.
+
+## Abnahme-Matrix (Kapitel 16) — was belegt ist
+
+| ID | Beleg heute |
+| --- | --- |
+| T01 | teilweise: Einzelschreiber-Sperre im Python-Dienst; doppelte Öffnung in Unity offen (D) |
+| T02 | teilweise: Pose/Bild gleiche Aufnahme nach Drehung; Gefälle, negative Koordinaten, Kamera während Bewegung offen |
+| T03 | teilweise: Debug-Marker/Observer-Diagnose nicht im POV, Beobachterblick ohne Wirkung; HUD/Chat offen (E) |
+| T04 | teilweise: dünne Wand blockiert, gemessene Teilstrecke, Folgeauftrag; versetzter Collider/Teilpfad offen |
+| T05 | offen (zwei Etagen, Treppen) |
+| T06, T07 | offen (Phase C: Gegenstand, Tragen, Ablage, Negativfälle) |
+| T08 | teilweise: Pause mitten im Schritt, verspäteter Abschluss unmöglich, kein Weiterlaufen nach Resume; Stop/Resume über Gate getestet (EditMode) |
+| T09 | teilweise: Ergebnis-/ACK-Verlust, Reconcile-Replay, altes ACK ungültig, Pause bleibt (Gate-Tests) |
+| T10 | teilweise: Journal/Gate in-memory, Duplikate/Konflikt; echter Prozessabsturz mit Persistenz offen (D) |
+| T11 | offen (Domain-Reload-Test zweimal Play, echte Szene) |
+| T12 | teilweise: falsche Sitzung/Generation/base_seq/Frame/Pose/Frist, doppelte Schlüssel, kaputtes JSON; Text-Injektion über Chat/Textur offen |
+| T13 | offen (Kontextbudget 4.096, Zählfunktion, Retry, Neustart) |
+| T14 | offen (Sprecherwechsel/Echo/Kanalduplikate im Dienst) |
+| T15 | teilweise: Gate friert bei Trennung ein, Reconciling sperrt; Modell-/Prozessausfall offen |
+| T16 | offen (echtes Vision-Modell) |
+| T17 | offen (GUI, Chatfokus) |
+| T18 | teilweise: atomare Ablage/Corruption-Isolation im Dienst; Speicher voll/App-Update offen |
+| T19 | teilweise: Bildpuffer-Zähler; Render-/Collider-Kosten getrennt messen offen |
+| T20 | offen (Langlauf, Speicherwachstum) |
+| T22 | offen (Selbstbezeichnung im Dienst noch nicht implementiert) |
+| T23 | teilweise: Bindungskonflikt sperrt, Sequenz läuft über Neustart/neue Sitzung weiter; Revisionswechsel/Abzweig offen |
+| T24 | teilweise: Zeitkonto im Python-Dienst (200-ms-Beispiel, offline keine Zeit); Übertragung an Unity offen |
+| T25 | teilweise: identischer Vorschlag = nur Status, Konflikt sperrt, Lücke sperrt Reconcile; widersprüchlicher Replay-Inhalt offen |
+
+## Wie prüfen
+
+```bash
+tools/run_editmode_tests.sh     # Vertrag, Fixtures, Gate (headless)
+tools/run_playmode_tests.sh     # Raum/Physik/Rendering (Editor, Metal)
+tools/build_scene.sh            # Szene aus SmallRoom-Factory neu erzeugen
+tools/build_player.sh           # macOS-Player mit eingebettetem Build-Stamp
+cd service && python3 -m unittest discover -s tests -v   # Lebensdienst-Kern
+```
+
+Ergebnisse: EditMode **40/40**, PlayMode **11/11**. Player: `out/player/BlenderMindAlpha.app`
+(71 MB, Version 0.0.1, Stamp `37b6ba6`, dirty=false). Ein Starttest des gebauten Players
+(GUI) steht noch aus.
+
+## Nächste Schritte
+
+1. **Phase C**: Gegenstand-Prefab mit `Beweglich`-Eigenschaft (beweglich/fest sichtgleich),
+   Auswahl über Blickmitte + Reichweite + Sichtprüfung, kinematisch geführtes Tragen mit
+   Tragvolumen, Ablage, `no_effect`/`unclear`-Fälle; Tests T06/T07.
+2. **Gate an die Welt verdrahten**: `WorldGate` im `WorldController` (Start-Tick, Fenster,
+   Vorschlag → `BodyCommand`, Fortschritt/Ergebnis, ACK, Pause/Resume/Stop), Weltjournal
+   persistent, Zustellungen/Reconcile über den Dienst.
+3. **Transport** (Prozesskanal oder authentisierter Loopback) + Handshake + Python-Dienst
+   anbinden; gemeinsame Fixtures als Vertragstest beider Seiten.
+4. **Phase E**: Modelladapter (lokales Vision-Modell), Kontextbudget, Chat, Diagnosezähler.
+5. **F3/F4-Diagnose** vollständig, HUD, Build-Stamp-Anzeige, Player-Abnahme (F/G).
