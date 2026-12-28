@@ -33,6 +33,7 @@ MIN_TURN_DEG = 0.5
 MAX_TURN_DEG = 180.0
 MIN_GO_METERS = 0.05
 MAX_GO_METERS = 2.0
+MAX_POSE_VALUE = 1e6
 
 MESSAGE_TYPES = ("observe", "propose", "accept", "result", "progress", "tick", "ack", "reconcile", "replay")
 WORLD_EVENT_TYPES = ("result", "progress", "tick", "accept")
@@ -72,6 +73,20 @@ class Sensed:
 
 
 @dataclass(slots=True)
+class Pose:
+    x: float
+    y: float
+    z: float
+    body_yaw_deg: float
+    head_yaw_deg: float
+    head_pitch_deg: float
+
+    def __hash__(self) -> int:
+        return hash((self.x, self.y, self.z, self.body_yaw_deg,
+                     self.head_yaw_deg, self.head_pitch_deg))
+
+
+@dataclass(slots=True)
 class Message:
     kind: str
     v: int = VERSION
@@ -93,6 +108,7 @@ class Message:
     image: ImageInfo | None = None
     action: ActionSpec | None = None
     sensed: Sensed | None = None
+    pose: Pose | None = None
     record: "Message | None" = None
     has_op: bool = False
 
@@ -103,6 +119,23 @@ class Message:
     @property
     def is_world_event(self) -> bool:
         return self.kind in WORLD_EVENT_TYPES
+
+    def __hash__(self) -> int:
+        return hash((
+            self.kind, self.v, self.session, self.world, self.revision, self.line,
+            self.generation, self.seq, self.frame, self.op, self.pose_seq, self.sim_ms,
+            self.from_ms, self.base_seq, self.remaining_ms, self.after_seq, self.status,
+            None if self.image is None else
+            (self.image.format, self.image.width, self.image.height),
+            None if self.action is None else
+            (self.action.kind, self.action.yaw_deg, self.action.pitch_deg,
+             self.action.degrees, self.action.distance_m),
+            None if self.sensed is None else (self.sensed.contact, self.sensed.load),
+            None if self.pose is None else
+            (self.pose.x, self.pose.y, self.pose.z, self.pose.body_yaw_deg,
+             self.pose.head_yaw_deg, self.pose.head_pitch_deg),
+            self.record, self.has_op,
+        ))
 
 
 def _action_to_dict(a: ActionSpec) -> dict:
@@ -125,6 +158,17 @@ def _sensed_to_dict(s: Sensed | None) -> dict:
         if s.load is not None:
             d["load"] = s.load
     return d
+
+
+def _pose_to_dict(p: Pose) -> dict:
+    return {
+        "x": p.x,
+        "y": p.y,
+        "z": p.z,
+        "body_yaw_deg": p.body_yaw_deg,
+        "head_yaw_deg": p.head_yaw_deg,
+        "head_pitch_deg": p.head_pitch_deg,
+    }
 
 
 def message_to_dict(m: Message) -> dict:
@@ -154,6 +198,8 @@ def message_to_dict(m: Message) -> dict:
         d.update(frame=m.frame, op=m.op, seq=m.seq, status=m.status, sim_ms=m.sim_ms,
                  sensed=_sensed_to_dict(m.sensed), pose_seq=m.pose_seq, base_seq=m.base_seq,
                  from_ms=m.from_ms)
+        if m.pose is not None:
+            d["pose"] = _pose_to_dict(m.pose)
     elif m.kind == "progress":
         d.update(frame=m.frame, op=m.op, seq=m.seq, sim_ms=m.sim_ms, from_ms=m.from_ms,
                  pose_seq=m.pose_seq, sensed=_sensed_to_dict(m.sensed))
@@ -281,6 +327,21 @@ def _parse_sensed(r: _Reader, name: str) -> Sensed:
     return s
 
 
+def _parse_pose(r: _Reader, name: str) -> Pose:
+    o = r.req_object(name)
+    sub = _Reader(o, name)
+    sub.only(("x", "y", "z", "body_yaw_deg", "head_yaw_deg", "head_pitch_deg"))
+    lo, hi = -MAX_POSE_VALUE, MAX_POSE_VALUE
+    return Pose(
+        x=sub.req_number("x", lo, hi),
+        y=sub.req_number("y", lo, hi),
+        z=sub.req_number("z", lo, hi),
+        body_yaw_deg=sub.req_number("body_yaw_deg", lo, hi),
+        head_yaw_deg=sub.req_number("head_yaw_deg", lo, hi),
+        head_pitch_deg=sub.req_number("head_pitch_deg", lo, hi),
+    )
+
+
 def _parse_action(r: _Reader, name: str) -> ActionSpec:
     o = r.req_object(name)
     sub = _Reader(o, name)
@@ -312,7 +373,8 @@ SPECIFIC_FIELDS = {
     "observe": ("seq", "frame", "pose_seq", "op", "sim_ms", "remaining_ms", "image"),
     "propose": ("frame", "pose_seq", "op", "action", "base_seq"),
     "accept": ("seq", "sim_ms", "from_ms", "op", "base_seq", "frame", "pose_seq", "action"),
-    "result": ("frame", "op", "seq", "status", "sim_ms", "sensed", "pose_seq", "base_seq", "from_ms"),
+    "result": ("frame", "op", "seq", "status", "sim_ms", "sensed", "pose_seq", "base_seq",
+               "from_ms", "pose"),
     "progress": ("frame", "op", "seq", "sim_ms", "from_ms", "pose_seq", "sensed"),
     "tick": ("seq", "sim_ms", "from_ms"),
     "ack": ("op", "seq"),
@@ -395,6 +457,8 @@ def _parse_message_value(root, embedded: bool = False) -> Message:
             r.bad_value("from_ms must not exceed sim_ms")
         if m.base_seq >= m.seq:
             r.bad_value("base_seq must be lower than seq")
+        if "pose" in root:
+            m.pose = _parse_pose(r, "pose")
     elif kind == "progress":
         m.frame = r.req_id("frame")
         m.op = r.req_id("op")
@@ -459,6 +523,6 @@ def try_parse_message(text):
 
 
 __all__ = [
-    "ActionSpec", "ContractError", "ErrorCode", "ImageInfo", "Message", "Sensed",
+    "ActionSpec", "ContractError", "ErrorCode", "ImageInfo", "Message", "Pose", "Sensed",
     "is_valid_id", "message_to_dict", "parse_message", "to_wire", "try_parse_message",
 ]

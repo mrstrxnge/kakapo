@@ -33,8 +33,10 @@ terminal. The first record of a line must be a tick with seq 0, from_ms 0 and
 sim_ms 0; an op may have at most one result and no progress after it; only
 results open deliveries that wait for an ack; reconcile replays unacked results
 at or before after_seq. `accept` records a durable op reservation in the
-snapshot ops state: a duplicate accept with identical content is a no-op,
-conflicting content or an accept after a result locks the journal.
+snapshot ops state: an op id is accepted exactly once, only one op may be open
+at a time, and progress/result require a prior accepted, still-open op with the
+same op id (the result closes it). Only an identical already-stored record at
+the same seq is a duplicate redelivery; every other conflict locks the journal.
 """
 
 from __future__ import annotations
@@ -590,7 +592,7 @@ class LifeJournal:
         return hist, corruption
 
     def _validate_next(self, record: Message):
-        """Validate `record` as the next seq; returns DUPLICATE for a no-op accept."""
+        """Validate `record` as the next seq against the strict op semantics."""
         binding = {"world": record.world, "revision": record.revision, "line": record.line}
         if self._binding is not None and binding != self._binding:
             raise JournalError(
@@ -624,38 +626,44 @@ class LifeJournal:
                 f"time break: sim_ms {record.sim_ms} precedes {self._sim_ms}",
                 code=ErrorCode.BadValue,
             )
-        entry = self._ops.get(record.op) if record.kind in ("accept", "progress", "result") else None
         if record.kind == "accept":
-            if entry is not None:
-                if entry["result_seq"] is not None or entry["status"] == "done":
+            if record.op in self._ops:
+                raise JournalError(
+                    f"accept for op '{record.op}': an op id may be accepted only once",
+                    code=ErrorCode.ProtocolConflict,
+                )
+            for open_op, open_entry in self._ops.items():
+                if open_entry["status"] == "open":
                     raise JournalError(
-                        f"accept for op '{record.op}' after its result was already recorded",
+                        f"accept for op '{record.op}' while op '{open_op}' is still open",
                         code=ErrorCode.ProtocolConflict,
                     )
-                if entry["reserved_seq"] is not None:
-                    existing = {
-                        "base_seq": entry["base_seq"],
-                        "action": entry["action"],
-                        "frame": entry["frame"],
-                        "pose_seq": entry["pose_seq"],
-                    }
-                    if existing == _accept_content(record):
-                        return DUPLICATE
-                    raise JournalError(
-                        f"conflicting accept for op '{record.op}': a different reservation "
-                        "is already recorded",
-                        code=ErrorCode.ProtocolConflict,
-                    )
-                # An op that only has progress so far may still be accepted;
-                # the reservation is attached without changing op openness.
         elif record.kind == "progress":
-            if entry is not None and (entry["result_seq"] is not None or entry["status"] == "done"):
+            entry = self._ops.get(record.op)
+            if entry is None:
+                raise JournalError(
+                    f"progress for op '{record.op}' without a prior accepted op",
+                    code=ErrorCode.ProtocolConflict,
+                )
+            if entry["result_seq"] is not None or entry["status"] == "done":
                 raise JournalError(
                     f"progress for op '{record.op}' after its result was already recorded",
                     code=ErrorCode.ProtocolConflict,
                 )
         elif record.kind == "result":
-            if entry is not None and (entry["result_seq"] is not None or entry["status"] == "done"):
+            entry = self._ops.get(record.op)
+            for open_op, open_entry in self._ops.items():
+                if open_op != record.op and open_entry["status"] == "open":
+                    raise JournalError(
+                        f"result for op '{record.op}' while op '{open_op}' is still open",
+                        code=ErrorCode.ProtocolConflict,
+                    )
+            if entry is None:
+                raise JournalError(
+                    f"result for op '{record.op}' without a prior accepted op",
+                    code=ErrorCode.ProtocolConflict,
+                )
+            if entry["result_seq"] is not None or entry["status"] == "done":
                 raise JournalError(
                     f"second result for op '{record.op}': a result is the single end result of an op",
                     code=ErrorCode.ProtocolConflict,
@@ -674,50 +682,22 @@ class LifeJournal:
         self._sim_ms = record.sim_ms
         if record.kind == "accept":
             content = _accept_content(record)
-            entry = self._ops.get(record.op)
-            if entry is None:
-                self._ops[record.op] = {
-                    "base_seq": content["base_seq"],
-                    "action": content["action"],
-                    "frame": content["frame"],
-                    "pose_seq": content["pose_seq"],
-                    "reserved_seq": record.seq,
-                    "result_seq": None,
-                    "status": "reserved",
-                }
-            elif entry["reserved_seq"] is None:
-                # progress seen before accept: attach the reservation, stay open
-                entry.update(content)
-                entry["reserved_seq"] = record.seq
+            self._ops[record.op] = {
+                "base_seq": content["base_seq"],
+                "action": content["action"],
+                "frame": content["frame"],
+                "pose_seq": content["pose_seq"],
+                "reserved_seq": record.seq,
+                "result_seq": None,
+                "status": "open",
+            }
         elif record.kind == "progress":
-            entry = self._ops.get(record.op)
-            if entry is None:
-                self._ops[record.op] = {
-                    "base_seq": None,
-                    "action": None,
-                    "frame": None,
-                    "pose_seq": None,
-                    "reserved_seq": None,
-                    "result_seq": None,
-                    "status": "open",
-                }
-            elif entry["status"] != "done":
-                entry["status"] = "open"
+            # Validation guarantees a prior accept for this op; it stays open.
+            self._ops[record.op]["status"] = "open"
         elif record.kind == "result":
-            entry = self._ops.get(record.op)
-            if entry is None:
-                self._ops[record.op] = {
-                    "base_seq": None,
-                    "action": None,
-                    "frame": None,
-                    "pose_seq": None,
-                    "reserved_seq": None,
-                    "result_seq": record.seq,
-                    "status": "done",
-                }
-            else:
-                entry["result_seq"] = record.seq
-                entry["status"] = "done"
+            entry = self._ops[record.op]
+            entry["result_seq"] = record.seq
+            entry["status"] = "done"
         if track_delivery and record.kind == "result":
             # Only an end result opens a delivery; ticks and progress never wait
             # for an acknowledgement.
@@ -758,10 +738,12 @@ class LifeJournal:
 
         Returns "applied" for the next gap-free record, or "duplicate" when the
         same seq with identical content is already stored (no state change at
-        all). For `accept`, an identical repeat reservation for the same op is
-        also "duplicate". A conflict, gap, time break or foreign binding raises
-        JournalError and locks the journal. Time adds exactly (sim_ms - from_ms),
-        once. The fsync'd journal line is the commit point.
+        all). A conflict (including any redelivery of a record at a different
+        seq, an accept for an op that already exists, a second open op, or
+        progress/result without a prior accepted that is still open), a gap, a
+        time break or a foreign binding raises JournalError and locks the
+        journal. Time adds exactly (sim_ms - from_ms), once. The fsync'd journal
+        line is the commit point.
         """
         with self._rlock:
             self._require_active()
@@ -1038,7 +1020,7 @@ _BINDING_KEYS = frozenset({"world", "revision", "line"})
 _OP_KEYS = frozenset({
     "base_seq", "action", "frame", "pose_seq", "reserved_seq", "result_seq", "status",
 })
-_OP_STATUSES = ("reserved", "open", "done")
+_OP_STATUSES = ("open", "done")
 
 
 def _is_nonneg_int(value) -> bool:
@@ -1058,26 +1040,20 @@ def _valid_ops(ops, records: int) -> bool:
             return False
         reserved = entry["reserved_seq"]
         result = entry["result_seq"]
-        if reserved is not None and (not _is_nonneg_int(reserved) or reserved >= records):
+        if not _is_nonneg_int(reserved) or reserved >= records:
             return False
         if result is not None and (not _is_nonneg_int(result) or result >= records):
             return False
         if (status == "done") != (result is not None):
             return False
-        if status == "reserved" and reserved is None:
+        if not _is_nonneg_int(entry["base_seq"]):
             return False
-        if reserved is None:
-            if any(entry[key] is not None for key in ("base_seq", "action", "frame", "pose_seq")):
-                return False
-        else:
-            if not _is_nonneg_int(entry["base_seq"]):
-                return False
-            if not isinstance(entry["action"], dict):
-                return False
-            if not is_valid_id(entry["frame"]):
-                return False
-            if not _is_nonneg_int(entry["pose_seq"]):
-                return False
+        if not isinstance(entry["action"], dict):
+            return False
+        if not is_valid_id(entry["frame"]):
+            return False
+        if not _is_nonneg_int(entry["pose_seq"]):
+            return False
     return True
 
 

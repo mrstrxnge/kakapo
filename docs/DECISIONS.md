@@ -170,6 +170,31 @@ Gemeinsame Bindung: `v=1`, `type`, `session`, `world`, `revision`, `line`, `gene
 - Offen: Profilidentität gegen Journal binden (P1-5), Commit-Punkt/Fehlerszenarien (P1-6),
   Transport/Handshake zum Gate, Verdichtung, Selbstbezeichnung (T22), Modelladapter.
 
+## STOP-Review 29.12.2026: Recovery, gemeinsame Op-Invarianten, `result.pose`
+
+- **Weltjournal-Recovery** (`FileWorldJournal`): exklusive Schreibhoheit (`FileShare.None` + `Lock`
+  über die ganze Writer-Lebensdauer); `CreateNew` für neu, `Open` (nie `OpenOrCreate`) für bestehend;
+  nur `\n`-abgeschlossene Zeilen sind committet; beim Öffnen werden alle vollständigen Zeilen
+  geparst (kaputte ⇒ Open-Fehler, Datei unverändert), danach wird das unvollständige Ende nach der
+  letzten `\n` per `SetLength`+fsync entfernt, bevor ein Append kommt; eine unterminierte (auch
+  syntaktisch gültige) Zeile ist nie ein Datensatz. Append-Fehler ⇒ `SetLength` auf alte Länge +
+  fsync; scheitert das Rollback ⇒ `Poisoned`, alle weiteren Appends abgelehnt.
+- **Gemeinsame Op-Invarianten** (`WorldJournalRules.Validate` in C#; `LifeJournal` in Python):
+  jede op genau ein `accept` (Seq-Verbrauch, Zeitdelta 0, `base_seq < seq`); höchstens ein offener
+  Op; `progress`/`result` nur für die offene Reservierung und mit deren Bindung (`frame`,
+  `generation`; `result.base_seq` = Reservierung); genau ein `result` je op; kein `progress` nach
+  `result`; nur die identische Wiederzustellung derselben `seq` ist ein No-op (`duplicate`), jede
+  andere Wiederholung/Kollision sperrt. `Restore` validiert alles vor der Übernahme (atomar; bei
+  Fehler bleibt das Gate leer). `pendingResult` = letztes `result` ohne späteres `accept`.
+- **`result.pose`** (optional): `PoseFact` x,y,z,body_yaw_deg,head_yaw_deg,head_pitch_deg
+  (finite, |v| ≤ 1e6), kanonisch als letztes Feld; Fixture `examples/result_with_pose.json`
+  (15 valide/34 invalide). Gate: `CompleteOperation(..., PoseFact)`; mit dem Resultat im
+  Weltjournal gespeichert; Python `contract.py` spiegelt das Feld.
+- **Gemeinsame Ablauf-Fixtures**: `docs/contract/flows/*.json` (7 Fälle) werden von C# und Python
+  gegen die Regeln geprüft (gleiche Semantik beider Seiten).
+- **Konsequenz für den Testtreiber**: er darf nie mehr direkt `Body.TryStart`/`TryTakeOutcome`
+  nutzen; er wird Vorschlagsquelle über `WorldLink`/`WorldGate` (offen bis WorldLink steht).
+
 ## Fundament finalisieren: Weltjournal, Commit-Punkt, `accept`, Layer (29.12.2026)
 
 - **Weltjournal mit einem Commit-Punkt**: `FileWorldJournal` (`Assets/Alpha/Runtime`, Datei

@@ -72,9 +72,8 @@ tools/build_player.sh           # macOS-Player mit eingebettetem Build-Stamp
 cd service && python3 -m unittest discover -s tests -v   # Lebensdienst-Kern (48 Tests)
 ```
 
-Ergebnisse: EditMode **57/57**, PlayMode **22/22**, Service **77/77** (Pflicht-Minima in den Skripten). Player: `out/player/Kakapo.app`
-(Version 0.0.1, Stamp `2a2b781`, dirty=false, 75 MB — mit Testtreiber T). Gebaut, gestartet, Log sauber;
-Bedienabnahme (WASD/Maus/Shift/P/T) durch Lukas steht aus.
+Ergebnisse: EditMode **65/65**, PlayMode **22/22**, Service **78/78** (Pflicht-Minima 65/22/78 in den Skripten). Player: `out/player/Kakapo.app`
+(Version 0.0.1, Stamp `2a2b781`, dirty=false, 75 MB — vor den STOP-Fixes; neu bauen).
 
 ## Härtung nach unabhängiger Fundament-Abnahme (28.12.2026)
 
@@ -106,6 +105,18 @@ Bedienabnahme (WASD/Maus/Shift/P/T) durch Lukas steht aus.
 | Abnahmetests 1–12 (Verbindungsabbruch vor Motorstart, Prozessabsturz während Bewegung, Absturz nach Speicherung vor ACK, verlorenes ACK nach späteren Ticks, doppelte/widersprüchliche Op, falsches Profil/Revision/Sitzung, beschädigte Profil-ID/Snapshot, Schreibfehler, Pause während Bewegung/GPU, Beobachter kreuzt Weg, Neustart, 20-min-Lauf) | teilweise: Pause/Beobachter/Doppelte Op/Schreibfehler lokal belegt; Prozessabsturz-/Verbindungs-/Neustart-/20-min-Fälle offen | — |
 | Sichtbarer Testtreiber (T, HUD-Zeile TESTTREIBER) | umgesetzt | `TestDriver_MovesAgentOnlyWhileRunning` (PlayMode 22) |
 | Player neu bauen/starten/prüfen (Stamp `2a2b781`, läuft), Abschlussbericht | teilweise: Player gebaut/gestartet; Abnahme + Bericht offen | — |
+
+## STOP-Korrektur-Handoff (29.12.2026) — Status
+
+| Punkt | Stand | Beleg |
+| --- | --- | --- |
+| 1 Weltjournal-Recovery (unterminierte Zeile, Torn Tail, Truncate vor Append, kein OpenOrCreate, Exklusivsperre, Rollback/Poison) | C# umgesetzt | `JournalRulesAndFlowsTests.FileJournal_*` |
+| 2 Restore-Invarianten (ein accept/Op, ein offener Op, progress/result nur mit Reservierung, kein 2. Resultat, atomar) | C# umgesetzt | `Restore_RejectsDuplicateResult_AndConcurrentAccepts`, `Restore_RejectsProgressOrResultWithoutReservation`, `SharedFlows_*` |
+| 3 Python Accept-Semantik + Result ohne Accept/zwei offene Ops verboten | Python umgesetzt (78/78) | `service/tests/test_journal.py`, `test_flows.py` |
+| 3b gemeinsame Ablauf-Fixtures | umgesetzt | `docs/contract/flows/` (7) in C# + Python |
+| 4 Testtreiber nur über WorldLink/Gate | offen | braucht WorldLink |
+| 5 result.pose + atomar gesicherte Pose je Folge | teilweise (Vertrag + Journal; WorldLink-Mitschnitt offen) | `PoseFact`, `examples/result_with_pose.json`, `Gate_ResultCarriesPose_*` |
+| Prozess-Kills, 20-min-Lauf, Player-Neubau/-Abnahme, Abschlussbericht | offen | — |
 
 ## Nächste Schritte
 

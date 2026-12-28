@@ -247,10 +247,11 @@ class JournalTest(unittest.TestCase):
         j = self.create()
         j.apply_world_event(tick(0, 0, 0))
         j.apply_world_event(tick(1, 0, 50))
-        j.apply_world_event(result(2, 50, 250))
-        self.assertEqual(j.apply_world_event(result(2, 50, 250)), "duplicate")
+        j.apply_world_event(accept(2, 50, 50, base_seq=1))
+        j.apply_world_event(result(3, 50, 250))
+        self.assertEqual(j.apply_world_event(result(3, 50, 250)), "duplicate")
         with self.assertRaises(JournalError):
-            j.apply_world_event(result(2, 50, 250, status="aborted"))
+            j.apply_world_event(result(3, 50, 250, status="aborted"))
         self.assertTrue(j.locked)
 
     def test_invalid_input_does_not_lock_the_journal(self):
@@ -299,13 +300,14 @@ class JournalTest(unittest.TestCase):
         self.assertEqual(j.binding["world"], "w2")
 
         # nested result payload mutated by the caller is not stored either
-        res = result(2, 100, 250, op="o32")
+        res = result(3, 100, 250, op="o32")
+        j.apply_world_event(accept(2, 100, 100, op="o32", base_seq=1))
         j.apply_world_event(res)
         res.sensed.contact = False
         res.op = "o99"
         res.seq = 7
-        got = j.record_at(2)
-        self.assertEqual((got.seq, got.op, got.sensed.contact), (2, "o32", True))
+        got = j.record_at(3)
+        self.assertEqual((got.seq, got.op, got.sensed.contact), (3, "o32", True))
 
     def test_first_record_must_be_zero_tick(self):
         j = self.create("progress_first")
@@ -334,37 +336,42 @@ class JournalTest(unittest.TestCase):
     def test_progress_after_result_and_second_result_lock(self):
         j = self.create("progress_then_result")
         j.apply_world_event(tick(0, 0, 0))
-        self.assertEqual(j.apply_world_event(progress(1, 0, 50, op="o1")), "applied")
-        self.assertEqual(j.apply_world_event(progress(2, 50, 100, op="o1")), "applied")
-        self.assertEqual(j.apply_world_event(result(3, 100, 200, op="o1")), "applied")
+        self.assertEqual(j.apply_world_event(accept(1, 0, 0, op="o1", base_seq=0)), "applied")
+        self.assertEqual(j.apply_world_event(progress(2, 0, 50, op="o1")), "applied")
+        self.assertEqual(j.apply_world_event(progress(3, 50, 100, op="o1")), "applied")
+        self.assertEqual(j.apply_world_event(result(4, 100, 200, op="o1")), "applied")
         with self.assertRaises(JournalError) as ctx:
-            j.apply_world_event(progress(4, 200, 250, op="o1"))
+            j.apply_world_event(progress(5, 200, 250, op="o1"))
         self.assertEqual(ctx.exception.code, ErrorCode.ProtocolConflict)
         self.assertTrue(j.locked)
-        self.assertEqual((j.last_seq, j.elapsed_ms, j.sim_ms), (3, 200, 200))
+        self.assertEqual((j.last_seq, j.elapsed_ms, j.sim_ms), (4, 200, 200))
         with self.assertRaises(JournalLockedError):
-            j.apply_world_event(result(4, 200, 300, op="o2"))
+            j.apply_world_event(result(5, 200, 300, op="o2"))
 
         second = self.create("second_result")
         second.apply_world_event(tick(0, 0, 0))
-        second.apply_world_event(result(1, 0, 100, op="o1"))
+        second.apply_world_event(accept(1, 0, 0, op="o1", base_seq=0))
+        second.apply_world_event(result(2, 0, 100, op="o1"))
         with self.assertRaises(JournalError) as ctx:
-            second.apply_world_event(result(2, 100, 200, op="o1"))
+            second.apply_world_event(result(3, 100, 200, op="o1"))
         self.assertEqual(ctx.exception.code, ErrorCode.ProtocolConflict)
         self.assertTrue(second.locked)
-        self.assertEqual((second.last_seq, second.elapsed_ms), (1, 100))
+        self.assertEqual((second.last_seq, second.elapsed_ms), (2, 100))
 
         # a result without prior progress is fine, and ops are independent
         plain = self.create("plain_result")
         plain.apply_world_event(tick(0, 0, 0))
-        plain.apply_world_event(result(1, 0, 100, op="o1"))
-        plain.apply_world_event(result(2, 100, 200, op="o2"))
-        self.assertEqual((plain.last_seq, plain.elapsed_ms), (2, 200))
+        plain.apply_world_event(accept(1, 0, 0, op="o1", base_seq=0))
+        plain.apply_world_event(result(2, 0, 100, op="o1"))
+        plain.apply_world_event(accept(3, 100, 100, op="o2", base_seq=2))
+        plain.apply_world_event(result(4, 100, 200, op="o2"))
+        self.assertEqual((plain.last_seq, plain.elapsed_ms), (4, 200))
 
         # replaying the identical result is a duplicate no-op, not a second result
         duplicate = self.create("duplicate_result")
         duplicate.apply_world_event(tick(0, 0, 0))
-        rec = result(1, 0, 100, op="o1")
+        duplicate.apply_world_event(accept(1, 0, 0, op="o1", base_seq=0))
+        rec = result(2, 0, 100, op="o1")
         duplicate.apply_world_event(rec)
         self.assertEqual(duplicate.apply_world_event(rec), "duplicate")
         self.assertFalse(duplicate.locked)
@@ -374,27 +381,28 @@ class JournalTest(unittest.TestCase):
     def test_ack_for_and_ack_only_closes_delivery(self):
         j = self.create()
         j.apply_world_event(tick(0, 0, 0))
-        j.apply_world_event(progress(1, 0, 100, op="o32"))
-        j.apply_world_event(result(2, 100, 300, op="o32"))
-        self.assertEqual(j.ack_for(2), {"world": "w2", "revision": "r3", "line": "b1", "seq": 2, "op": "o32"})
-        for seq in (0, 1):
+        j.apply_world_event(accept(1, 0, 0, op="o32", base_seq=0))
+        j.apply_world_event(progress(2, 0, 100, op="o32"))
+        j.apply_world_event(result(3, 100, 300, op="o32"))
+        self.assertEqual(j.ack_for(3), {"world": "w2", "revision": "r3", "line": "b1", "seq": 3, "op": "o32"})
+        for seq in (0, 1, 2):
             with self.assertRaises(JournalError) as ctx:
-                j.ack_for(seq)  # tick/progress have no delivery to acknowledge
+                j.ack_for(seq)  # tick/accept/progress have no delivery to acknowledge
             self.assertEqual(ctx.exception.code, ErrorCode.BadValue)
-        self.assertEqual(j.pending_acks, (2,))
+        self.assertEqual(j.pending_acks, (3,))
         before = j.snapshot()
         # ack after reconnect: new session and generation, same binding
-        self.assertEqual(j.apply_ack(ack(2, "o32", session="s8", generation=1)), "closed")
+        self.assertEqual(j.apply_ack(ack(3, "o32", session="s8", generation=1)), "closed")
         after = j.snapshot()
         self.assertEqual(after["pending_acks"], [])
         for key in ("records", "sim_ms", "elapsed_ms", "binding", "locked", "profile_key", "schema"):
             self.assertEqual(after[key], before[key], key)
-        self.assertEqual(j.apply_ack(ack(2, "o32")), "already_closed")
+        self.assertEqual(j.apply_ack(ack(3, "o32")), "already_closed")
         self.assertEqual(j.snapshot(), after)
         with self.assertRaises(JournalError):
-            j.apply_ack(ack(2, "o99"))
+            j.apply_ack(ack(3, "o99"))
         with self.assertRaises(JournalError):
-            j.apply_ack(ack(2, "o32", world="w9"))
+            j.apply_ack(ack(3, "o32", world="w9"))
         with self.assertRaises(JournalError):
             j.apply_ack(ack(7, "o32"))
         with self.assertRaises(JournalError):
@@ -409,36 +417,38 @@ class JournalTest(unittest.TestCase):
         j = self.create()
         j.apply_world_event(tick(0, 0, 0))
         self.assertEqual(j.pending_acks, ())
-        j.apply_world_event(progress(1, 0, 50, op="o1"))
+        j.apply_world_event(accept(1, 0, 0, op="o1", base_seq=0))
+        j.apply_world_event(progress(2, 0, 50, op="o1"))
         self.assertEqual(j.pending_acks, ())
-        j.apply_world_event(result(2, 50, 150, op="o1"))
-        self.assertEqual(j.pending_acks, (2,))
-        j.apply_world_event(tick(3, 150, 200))
-        self.assertEqual(j.pending_acks, (2,))
-        self.assertEqual(j.snapshot()["pending_acks"], [2])
+        j.apply_world_event(result(3, 50, 150, op="o1"))
+        self.assertEqual(j.pending_acks, (3,))
+        j.apply_world_event(tick(4, 150, 200))
+        self.assertEqual(j.pending_acks, (3,))
+        self.assertEqual(j.snapshot()["pending_acks"], [3])
         j.close()
         j = self.load()
-        self.assertEqual(j.pending_acks, (2,))
-        self.assertEqual(j.apply_ack(ack(2, "o1")), "closed")
+        self.assertEqual(j.pending_acks, (3,))
+        self.assertEqual(j.apply_ack(ack(3, "o1")), "closed")
         self.assertEqual(j.pending_acks, ())
 
     def test_ack_for_and_apply_ack_reject_non_result_records(self):
         j = self.create()
         j.apply_world_event(tick(0, 0, 0))
-        j.apply_world_event(progress(1, 0, 50, op="o1"))
-        j.apply_world_event(result(2, 50, 150, op="o1"))
-        for seq in (0, 1, -1, 3, "1"):
+        j.apply_world_event(accept(1, 0, 0, op="o1", base_seq=0))
+        j.apply_world_event(progress(2, 0, 50, op="o1"))
+        j.apply_world_event(result(3, 50, 150, op="o1"))
+        for seq in (0, 1, 2, -1, 4, "1"):
             with self.assertRaises(JournalError) as ctx:
                 j.ack_for(seq)
             self.assertEqual(ctx.exception.code, ErrorCode.BadValue, seq)
-        self.assertEqual(j.ack_for(2)["op"], "o1")
-        for seq in (0, 1):
+        self.assertEqual(j.ack_for(3)["op"], "o1")
+        for seq in (0, 1, 2):
             with self.assertRaises(JournalError) as ctx:
                 j.apply_ack(ack(seq, "o1"))
             self.assertEqual(ctx.exception.code, ErrorCode.BadValue, seq)
-        self.assertEqual(j.pending_acks, (2,))
+        self.assertEqual(j.pending_acks, (3,))
         self.assertFalse(j.locked)
-        self.assertEqual(j.apply_ack(ack(2, "o1")), "closed")
+        self.assertEqual(j.apply_ack(ack(3, "o1")), "closed")
 
     # --- (e) reconcile ---
 
@@ -447,56 +457,64 @@ class JournalTest(unittest.TestCase):
         j.apply_world_event(tick(0, 0, 0))
         j.apply_world_event(tick(1, 0, 100))
         j.apply_world_event(tick(2, 100, 150))
-        j.apply_world_event(result(3, 150, 300))
-        self.assertEqual([m.seq for m in j.reconcile(0)], [1, 2, 3])
-        self.assertEqual([m.seq for m in j.reconcile(1)], [2, 3])
-        self.assertEqual([m.seq for m in j.reconcile(2)], [3])
-        self.assertEqual([m.seq for m in j.reconcile(3)], [3])  # open delivery repeats
-        self.assertEqual(j.apply_ack(ack(3, "o32")), "closed")
-        self.assertEqual(j.reconcile(3), [])
-        self.assertEqual([m.seq for m in j.reconcile(2)], [3])
-        self.assertEqual([m.seq for m in j.reconcile(1)], [2, 3])
-        self.assertEqual([m.seq for m in j.reconcile(0)], [1, 2, 3])
-        rec = j.reconcile(2)[0]
-        self.assertEqual((rec.type, rec.seq, rec.status, rec.op), ("result", 3, "applied", "o32"))
+        j.apply_world_event(accept(3, 150, 150, op="o32", base_seq=2))
+        j.apply_world_event(result(4, 150, 300))
+        self.assertEqual([m.seq for m in j.reconcile(0)], [1, 2, 3, 4])
+        self.assertEqual([m.seq for m in j.reconcile(1)], [2, 3, 4])
+        self.assertEqual([m.seq for m in j.reconcile(2)], [3, 4])
+        self.assertEqual([m.seq for m in j.reconcile(3)], [4])
+        self.assertEqual([m.seq for m in j.reconcile(4)], [4])  # open delivery repeats
+        self.assertEqual(j.apply_ack(ack(4, "o32")), "closed")
+        self.assertEqual(j.reconcile(4), [])
+        self.assertEqual([m.seq for m in j.reconcile(3)], [4])
+        self.assertEqual([m.seq for m in j.reconcile(2)], [3, 4])
+        self.assertEqual([m.seq for m in j.reconcile(1)], [2, 3, 4])
+        self.assertEqual([m.seq for m in j.reconcile(0)], [1, 2, 3, 4])
+        rec = j.reconcile(3)[0]
+        self.assertEqual((rec.type, rec.seq, rec.status, rec.op), ("result", 4, "applied", "o32"))
 
     def test_lost_ack_reconcile_replays_unacked_result_after_later_ticks(self):
         j = self.create()
         j.apply_world_event(tick(0, 0, 0))
-        j.apply_world_event(result(1, 0, 100, op="o1"))
-        j.apply_world_event(tick(2, 100, 200))
-        self.assertEqual(j.pending_acks, (1,))
-        self.assertEqual([m.seq for m in j.reconcile(2)], [1])
-        self.assertEqual([m.seq for m in j.reconcile(1)], [2, 1])
-        self.assertEqual([m.seq for m in j.reconcile(0)], [1, 2])
-        self.assertEqual([m.seq for m in j.reconcile(2)], [1])  # stable replay
-        replay = j.reconcile(2)[0]
+        j.apply_world_event(accept(1, 0, 0, op="o1", base_seq=0))
+        j.apply_world_event(result(2, 0, 100, op="o1"))
+        j.apply_world_event(tick(3, 100, 200))
+        self.assertEqual(j.pending_acks, (2,))
+        self.assertEqual([m.seq for m in j.reconcile(3)], [2])
+        self.assertEqual([m.seq for m in j.reconcile(2)], [3, 2])
+        self.assertEqual([m.seq for m in j.reconcile(1)], [2, 3])
+        self.assertEqual([m.seq for m in j.reconcile(0)], [1, 2, 3])
+        self.assertEqual([m.seq for m in j.reconcile(3)], [2])  # stable replay
+        replay = j.reconcile(3)[0]
         self.assertEqual(
             (replay.type, replay.seq, replay.status, replay.op),
-            ("result", 1, "applied", "o1"),
+            ("result", 2, "applied", "o1"),
         )
-        self.assertEqual(j.apply_ack(ack(1, "o1")), "closed")
-        self.assertEqual([m.seq for m in j.reconcile(2)], [])
-        self.assertEqual([m.seq for m in j.reconcile(1)], [2])
-        self.assertEqual([m.seq for m in j.reconcile(0)], [1, 2])
-        # ticking on does not create any new pending ack
-        j.apply_world_event(tick(3, 200, 250))
-        self.assertEqual(j.pending_acks, ())
+        self.assertEqual(j.apply_ack(ack(2, "o1")), "closed")
         self.assertEqual([m.seq for m in j.reconcile(3)], [])
+        self.assertEqual([m.seq for m in j.reconcile(2)], [3])
+        self.assertEqual([m.seq for m in j.reconcile(1)], [2, 3])
+        self.assertEqual([m.seq for m in j.reconcile(0)], [1, 2, 3])
+        # ticking on does not create any new pending ack
+        j.apply_world_event(tick(4, 200, 250))
+        self.assertEqual(j.pending_acks, ())
+        self.assertEqual([m.seq for m in j.reconcile(4)], [])
 
         # every unacked result at or before after_seq is replayed, in seq order
         multiple = self.create("multi")
         multiple.apply_world_event(tick(0, 0, 0))
-        multiple.apply_world_event(result(1, 0, 100, op="o1"))
-        multiple.apply_world_event(result(2, 100, 150, op="o2"))
-        multiple.apply_world_event(tick(3, 150, 200))
-        self.assertEqual(multiple.pending_acks, (1, 2))
-        self.assertEqual([m.seq for m in multiple.reconcile(3)], [1, 2])
-        self.assertEqual([m.seq for m in multiple.reconcile(2)], [3, 1, 2])
-        self.assertEqual([m.seq for m in multiple.reconcile(0)], [1, 2, 3])
-        self.assertEqual(multiple.apply_ack(ack(1, "o1")), "closed")
-        self.assertEqual([m.seq for m in multiple.reconcile(3)], [2])
-        self.assertEqual([m.seq for m in multiple.reconcile(0)], [1, 2, 3])
+        multiple.apply_world_event(accept(1, 0, 0, op="o1", base_seq=0))
+        multiple.apply_world_event(result(2, 0, 100, op="o1"))
+        multiple.apply_world_event(accept(3, 100, 100, op="o2", base_seq=2))
+        multiple.apply_world_event(result(4, 100, 150, op="o2"))
+        multiple.apply_world_event(tick(5, 150, 200))
+        self.assertEqual(multiple.pending_acks, (2, 4))
+        self.assertEqual([m.seq for m in multiple.reconcile(5)], [2, 4])
+        self.assertEqual([m.seq for m in multiple.reconcile(4)], [5, 2, 4])
+        self.assertEqual([m.seq for m in multiple.reconcile(0)], [1, 2, 3, 4, 5])
+        self.assertEqual(multiple.apply_ack(ack(2, "o1")), "closed")
+        self.assertEqual([m.seq for m in multiple.reconcile(5)], [4])
+        self.assertEqual([m.seq for m in multiple.reconcile(0)], [1, 2, 3, 4, 5])
 
     def test_reconcile_ahead_of_journal_errors_and_locks(self):
         j = self.create()
@@ -554,16 +572,17 @@ class JournalTest(unittest.TestCase):
     def test_snapshot_behind_journal_recovers_only_result_deliveries(self):
         j = self.create()
         j.apply_world_event(tick(0, 0, 0))
-        j.apply_world_event(result(1, 0, 100, op="o1"))
-        stale = j.backup_path.read_bytes()  # snapshot of the state after seq 0
-        j.apply_world_event(tick(2, 100, 200))
+        j.apply_world_event(accept(1, 0, 0, op="o1", base_seq=0))
+        j.apply_world_event(result(2, 0, 100, op="o1"))
+        stale = j.backup_path.read_bytes()  # snapshot of the state after the accept
+        j.apply_world_event(tick(3, 100, 200))
         j.close()
         j.snapshot_path.write_bytes(stale)  # crash after journal append, before snapshot replace
         j = self.load()
         self.assertFalse(j.locked)
-        self.assertEqual((j.last_seq, j.sim_ms, j.elapsed_ms), (2, 200, 200))
-        self.assertEqual(j.pending_acks, (1,))
-        self.assertEqual(j.apply_ack(ack(1, "o1")), "closed")
+        self.assertEqual((j.last_seq, j.sim_ms, j.elapsed_ms), (3, 200, 200))
+        self.assertEqual(j.pending_acks, (2,))
+        self.assertEqual(j.apply_ack(ack(2, "o1")), "closed")
         self.assertEqual(j.pending_acks, ())
 
     def test_unreadable_profile_or_journal_is_never_reset_to_empty(self):
@@ -644,22 +663,23 @@ class JournalTest(unittest.TestCase):
     def test_closed_writer_is_terminal_and_writes_nothing(self):
         j = self.create()
         j.apply_world_event(tick(0, 0, 0))
-        j.apply_world_event(result(1, 0, 100))
+        j.apply_world_event(accept(1, 0, 0, base_seq=0))
+        j.apply_world_event(result(2, 0, 100))
         j.close()
         j.close()  # idempotent
         state = j.snapshot()
         journal_bytes = j.journal_path.read_bytes()
         snap_bytes = j.snapshot_path.read_bytes()
         with self.assertRaises(JournalLockedError) as ctx:
-            j.apply_world_event(tick(2, 100, 200))
+            j.apply_world_event(tick(3, 100, 200))
         self.assertIn("closed", str(ctx.exception).lower())
         with self.assertRaises(JournalLockedError) as ctx:
-            j.apply_ack(ack(1, "o32"))
+            j.apply_ack(ack(2, "o32"))
         self.assertIn("closed", str(ctx.exception).lower())
         with self.assertRaises(JournalLockedError):
-            j.reconcile(1)  # must not persist a lock after close
+            j.reconcile(2)  # must not persist a lock after close
         self.assertEqual(j.snapshot(), state)
-        self.assertEqual((j.last_seq, j.elapsed_ms, j.pending_acks), (1, 100, (1,)))
+        self.assertEqual((j.last_seq, j.elapsed_ms, j.pending_acks), (2, 100, (2,)))
         self.assertEqual(j.journal_path.read_bytes(), journal_bytes)
         self.assertEqual(j.snapshot_path.read_bytes(), snap_bytes)
 
@@ -833,7 +853,7 @@ class AcceptJournalTests(_JournalCase):
             "pose_seq": 81,
             "reserved_seq": 1,
             "result_seq": None,
-            "status": "reserved",
+            "status": "open",
         }
         self.assertEqual(j.snapshot()["ops"], {"o1": reservation})
         self.assertEqual(j.ops, {"o1": reservation})
@@ -844,9 +864,9 @@ class AcceptJournalTests(_JournalCase):
         # The returned ops copy is immutable from the caller's point of view.
         ops = j.ops
         ops["o1"]["status"] = "tampered"
-        self.assertEqual(j.ops["o1"]["status"], "reserved")
+        self.assertEqual(j.ops["o1"]["status"], "open")
 
-        # progress/result after an accept still work and update the same entry.
+        # progress keeps the accepted op open; the result closes it.
         self.assertEqual(j.apply_world_event(progress(2, 250, 300, op="o1")), "applied")
         self.assertEqual(j.ops["o1"]["status"], "open")
         self.assertEqual(j.ops["o1"]["reserved_seq"], 1)
@@ -866,7 +886,7 @@ class AcceptJournalTests(_JournalCase):
         })
         self.assertEqual((j.last_seq, j.elapsed_ms, j.pending_acks), (3, 400, (3,)))
 
-    def test_duplicate_accept_same_content_is_a_noop(self):
+    def test_duplicate_accept_same_seq_identical_is_noop_and_new_seq_locks(self):
         j = self.create()
         j.apply_world_event(tick(0, 0, 0))
         first = accept(1, 0, 100, op="o1", base_seq=0)
@@ -874,20 +894,24 @@ class AcceptJournalTests(_JournalCase):
         state = j.snapshot()
         journal_bytes = j.journal_path.read_bytes()
 
-        # same op, identical reservation content, next seq/time: duplicate no-op
-        repeat = accept(2, 100, 200, op="o1", base_seq=0)
-        self.assertEqual(j.apply_world_event(repeat), "duplicate")
+        # Exact redelivery (same seq, identical canonical content) is a no-op.
+        self.assertEqual(j.apply_world_event(first), "duplicate")
         self.assertEqual(j.snapshot(), state)
         self.assertEqual(j.journal_path.read_bytes(), journal_bytes)
         self.assertEqual((j.record_count, j.elapsed_ms, j.sim_ms), (2, 100, 100))
         self.assertFalse(j.locked)
 
-        # replaying the exact same seq/content is also a duplicate
-        self.assertEqual(j.apply_world_event(first), "duplicate")
-        self.assertEqual(j.snapshot(), state)
+        # The same op at a later seq is not a duplicate: an op is accepted once.
+        repeat = accept(2, 100, 200, op="o1", base_seq=0)
+        with self.assertRaises(JournalError) as ctx:
+            j.apply_world_event(repeat)
+        self.assertEqual(ctx.exception.code, ErrorCode.ProtocolConflict)
+        self.assertTrue(j.locked)
+        self.assertEqual((j.record_count, j.elapsed_ms, j.sim_ms), (2, 100, 100))
+        self.assertEqual(j.ops["o1"]["reserved_seq"], 1)
         j.close()
         j = self.load()
-        self.assertFalse(j.locked)
+        self.assertTrue(j.locked)
         self.assertEqual(j.ops["o1"]["reserved_seq"], 1)
 
     def test_duplicate_accept_different_content_locks(self):
@@ -934,35 +958,59 @@ class AcceptJournalTests(_JournalCase):
         with self.assertRaises(JournalLockedError):
             j.apply_world_event(accept(3, 200, 300, op="o1", base_seq=0))
 
-        # result without a prior accept closes the op as well
+        # result without a prior accept now locks immediately
         other = self.create("result_then_accept")
         other.apply_world_event(tick(0, 0, 0))
-        other.apply_world_event(result(1, 0, 100, op="o1"))
         with self.assertRaises(JournalError) as ctx:
-            other.apply_world_event(accept(2, 100, 200, op="o1", base_seq=0))
+            other.apply_world_event(result(1, 0, 100, op="o1"))
         self.assertEqual(ctx.exception.code, ErrorCode.ProtocolConflict)
         self.assertTrue(other.locked)
+        self.assertEqual((other.last_seq, other.elapsed_ms), (0, 0))
+        with self.assertRaises(JournalError):
+            other.apply_world_event(accept(2, 100, 200, op="o1", base_seq=0))
 
-    def test_progress_and_result_without_accept_still_work(self):
-        j = self.create()
+    def test_progress_and_result_without_accept_lock(self):
+        j = self.create("progress_without_accept")
         j.apply_world_event(tick(0, 0, 0))
-        j.apply_world_event(progress(1, 0, 50, op="o1"))
-        j.apply_world_event(result(2, 50, 150, op="o1"))
-        self.assertEqual(j.ops["o1"], {
-            "base_seq": None, "action": None, "frame": None, "pose_seq": None,
-            "reserved_seq": None, "result_seq": 2, "status": "done",
-        })
-        j.apply_world_event(result(3, 150, 250, op="o2"))
-        self.assertEqual(j.ops["o2"], {
-            "base_seq": None, "action": None, "frame": None, "pose_seq": None,
-            "reserved_seq": None, "result_seq": 3, "status": "done",
-        })
-        self.assertEqual((j.last_seq, j.elapsed_ms, j.pending_acks), (3, 250, (2, 3)))
+        with self.assertRaises(JournalError) as ctx:
+            j.apply_world_event(progress(1, 0, 50, op="o1"))
+        self.assertEqual(ctx.exception.code, ErrorCode.ProtocolConflict)
+        self.assertTrue(j.locked)
+        self.assertEqual((j.last_seq, j.elapsed_ms), (0, 0))
+        self.assertEqual(j.ops, {})
         j.close()
-        j = self.load()
-        self.assertFalse(j.locked)
-        self.assertEqual(j.ops["o1"]["status"], "done")
-        self.assertEqual(j.ops["o2"]["result_seq"], 3)
+        j = self.load("progress_without_accept")
+        self.assertTrue(j.locked)
+        self.assertEqual(j.last_seq, 0)
+
+        other = self.create("result_without_accept")
+        other.apply_world_event(tick(0, 0, 0))
+        with self.assertRaises(JournalError) as ctx:
+            other.apply_world_event(result(1, 0, 100, op="o1"))
+        self.assertEqual(ctx.exception.code, ErrorCode.ProtocolConflict)
+        self.assertTrue(other.locked)
+        self.assertEqual((other.last_seq, other.elapsed_ms), (0, 0))
+        self.assertEqual(other.ops, {})
+        other.close()
+        other = self.load("result_without_accept")
+        self.assertTrue(other.locked)
+        self.assertEqual(other.last_seq, 0)
+
+        # A result for a different op while another op is open also locks.
+        third = self.create("result_other_op")
+        third.apply_world_event(tick(0, 0, 0))
+        third.apply_world_event(accept(1, 0, 0, op="o1", base_seq=0))
+        with self.assertRaises(JournalError) as ctx:
+            third.apply_world_event(result(2, 0, 100, op="o2"))
+        self.assertEqual(ctx.exception.code, ErrorCode.ProtocolConflict)
+        self.assertTrue(third.locked)
+        self.assertEqual((third.last_seq, third.elapsed_ms), (1, 0))
+        self.assertEqual(list(third.ops), ["o1"])
+        self.assertIsNone(third.ops["o1"]["result_seq"])
+        third.close()
+        third = self.load("result_other_op")
+        self.assertTrue(third.locked)
+        self.assertEqual(list(third.ops), ["o1"])
 
     def test_accept_as_first_record_still_requires_start_tick(self):
         j = self.create()
