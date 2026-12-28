@@ -107,6 +107,18 @@ namespace Alpha.Contract
         public Sensed Clone() => new Sensed { Contact = Contact, Load = Load };
     }
 
+    /// <summary>
+    /// Physical facts measured together with a confirmed result (feet position, body/head angles).
+    /// Optional on the wire (`result.pose`), persisted atomically with the result in the world journal;
+    /// they are the world's own evidence, not something the model has to be given.
+    /// </summary>
+    public sealed class PoseFact
+    {
+        public double X, Y, Z, BodyYawDeg, HeadYawDeg, HeadPitchDeg;
+
+        public PoseFact Clone() => new PoseFact { X = X, Y = Y, Z = Z, BodyYawDeg = BodyYawDeg, HeadYawDeg = HeadYawDeg, HeadPitchDeg = HeadPitchDeg };
+    }
+
     public sealed class WorldMessage
     {
         public int V = 1;
@@ -123,6 +135,7 @@ namespace Alpha.Contract
         public ActionSpec Action;
         public string Status;
         public Sensed Sensed;
+        public PoseFact Pose;
         public WorldMessage Record;
 
         public string Type => MessageTypes.Wire(Kind);
@@ -140,6 +153,7 @@ namespace Alpha.Contract
             copy.Image = Image != null ? new ImageInfo { Format = Image.Format, Width = Image.Width, Height = Image.Height } : null;
             copy.Action = Action != null ? Action.Clone() : null;
             copy.Sensed = Sensed != null ? Sensed.Clone() : null;
+            copy.Pose = Pose != null ? Pose.Clone() : null;
             copy.Record = Record != null ? Record.Clone() : null;
             return copy;
         }
@@ -208,7 +222,7 @@ namespace Alpha.Contract
                 case MessageKind.Observe: specific = new[] { "seq", "frame", "pose_seq", "op", "sim_ms", "remaining_ms", "image" }; break;
                 case MessageKind.Propose: specific = new[] { "frame", "pose_seq", "op", "action", "base_seq" }; break;
                 case MessageKind.Accept: specific = new[] { "seq", "sim_ms", "from_ms", "op", "base_seq", "frame", "pose_seq", "action" }; break;
-                case MessageKind.Result: specific = new[] { "frame", "op", "seq", "status", "sim_ms", "sensed", "pose_seq", "base_seq", "from_ms" }; break;
+                case MessageKind.Result: specific = new[] { "frame", "op", "seq", "status", "sim_ms", "sensed", "pose_seq", "base_seq", "from_ms", "pose" }; break;
                 case MessageKind.Progress: specific = new[] { "frame", "op", "seq", "sim_ms", "from_ms", "pose_seq", "sensed" }; break;
                 case MessageKind.Tick: specific = new[] { "seq", "sim_ms", "from_ms" }; break;
                 case MessageKind.Ack: specific = new[] { "op", "seq" }; break;
@@ -268,6 +282,10 @@ namespace Alpha.Contract
                     m.FromMs = r.ReqInt("from_ms", 0, ContractLimits.MaxSafeInteger);
                     if (r.Error == null && m.FromMs > m.SimMs) r.BadValue("from_ms must not exceed sim_ms");
                     if (r.Error == null && m.BaseSeq >= m.Seq) r.BadValue("base_seq must be lower than seq");
+                    {
+                        JsonValue poseVal;
+                        if (o.TryGet("pose", out poseVal)) m.Pose = ParsePose(r, poseVal);
+                    }
                     break;
                 case MessageKind.Progress:
                     m.Frame = r.ReqId("frame");
@@ -370,6 +388,25 @@ namespace Alpha.Contract
             }
             if (sub.Error.HasValue && !r.Error.HasValue) r.SetError(sub.Error.Value);
             return s;
+        }
+
+        private static PoseFact ParsePose(Reader r, JsonValue value)
+        {
+            var o = value as JsonObject;
+            if (o == null) { r.WrongType("pose must be an object"); return null; }
+            var sub = new Reader(o, "pose");
+            sub.Only(new[] { "x", "y", "z", "body_yaw_deg", "head_yaw_deg", "head_pitch_deg" });
+            var p = new PoseFact
+            {
+                X = sub.ReqNumber("x", -1e6, 1e6),
+                Y = sub.ReqNumber("y", -1e6, 1e6),
+                Z = sub.ReqNumber("z", -1e6, 1e6),
+                BodyYawDeg = sub.ReqNumber("body_yaw_deg", -1e6, 1e6),
+                HeadYawDeg = sub.ReqNumber("head_yaw_deg", -1e6, 1e6),
+                HeadPitchDeg = sub.ReqNumber("head_pitch_deg", -1e6, 1e6),
+            };
+            if (sub.Error.HasValue && !r.Error.HasValue) r.SetError(sub.Error.Value);
+            return p;
         }
 
         private static ActionSpec ParseAction(Reader r, string name)
@@ -603,6 +640,16 @@ namespace Alpha.Contract
                     Field(sb, "pose_seq", JsonOut.Int(m.PoseSeq)).Append(',');
                     Field(sb, "base_seq", JsonOut.Int(m.BaseSeq)).Append(',');
                     Field(sb, "from_ms", JsonOut.Int(m.FromMs));
+                    if (m.Pose != null)
+                    {
+                        sb.Append(",\"pose\":{\"x\":").Append(JsonOut.Num(m.Pose.X))
+                          .Append(",\"y\":").Append(JsonOut.Num(m.Pose.Y))
+                          .Append(",\"z\":").Append(JsonOut.Num(m.Pose.Z))
+                          .Append(",\"body_yaw_deg\":").Append(JsonOut.Num(m.Pose.BodyYawDeg))
+                          .Append(",\"head_yaw_deg\":").Append(JsonOut.Num(m.Pose.HeadYawDeg))
+                          .Append(",\"head_pitch_deg\":").Append(JsonOut.Num(m.Pose.HeadPitchDeg))
+                          .Append('}');
+                    }
                     break;
                 case MessageKind.Progress:
                     sb.Append(',');

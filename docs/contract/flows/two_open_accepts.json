@@ -1,0 +1,10 @@
+{
+  "name": "two_open_accepts",
+  "valid": false,
+  "records": [
+    {"v":1,"type":"tick","session":"s1","world":"w2","revision":"r3","line":"b1","generation":1,"seq":0,"sim_ms":0,"from_ms":0},
+    {"v":1,"type":"tick","session":"s1","world":"w2","revision":"r3","line":"b1","generation":1,"seq":1,"sim_ms":100,"from_ms":0},
+    {"v":1,"type":"accept","session":"s1","world":"w2","revision":"r3","line":"b1","generation":1,"seq":2,"sim_ms":100,"from_ms":100,"op":"o1","base_seq":1,"frame":"f5","pose_seq":5,"action":{"kind":"gehen","distance_m":0.4}},
+    {"v":1,"type":"accept","session":"s1","world":"w2","revision":"r3","line":"b1","generation":1,"seq":3,"sim_ms":100,"from_ms":100,"op":"o2","base_seq":1,"frame":"f6","pose_seq":6,"action":{"kind":"drehen","degrees":90}}
+  ]
+}

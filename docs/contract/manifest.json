@@ -56,6 +56,10 @@
     {
       "file": "examples/accept.json",
       "type": "accept"
+    },
+    {
+      "file": "examples/result_with_pose.json",
+      "type": "result"
     }
   ],
   "invalid": [

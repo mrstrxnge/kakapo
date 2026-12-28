@@ -1,0 +1,9 @@
+{
+  "name": "result_without_accept",
+  "valid": false,
+  "records": [
+    {"v":1,"type":"tick","session":"s1","world":"w2","revision":"r3","line":"b1","generation":1,"seq":0,"sim_ms":0,"from_ms":0},
+    {"v":1,"type":"tick","session":"s1","world":"w2","revision":"r3","line":"b1","generation":1,"seq":1,"sim_ms":100,"from_ms":0},
+    {"v":1,"type":"result","session":"s1","world":"w2","revision":"r3","line":"b1","generation":1,"frame":"f5","op":"o1","seq":2,"status":"applied","sim_ms":100,"sensed":{"contact":false,"load":"none"},"pose_seq":3,"base_seq":1,"from_ms":100}
+  ]
+}

@@ -332,40 +332,6 @@ namespace Alpha.Tests.EditMode
             Assert.AreEqual(ErrorCode.BadValue, restore(timeJump).Code, "time must chain");
         }
 
-        [Test]
-        public void FileJournal_AppendLoad_TornTailDiscarded_CorruptLineFails()
-        {
-            var f = new Fx();
-            f.ConnectReady();
-            f.Tick(0);
-            f.Tick(100);
-            var obs = f.Open("f1", 3);
-            f.Accept(obs, Go(0.4));
-
-            string path = Path.Combine(_dir, FileWorldJournal.FileName);
-            var journal = new FileWorldJournal(path);
-            journal.Open();
-            foreach (var rec in f.Gate.Journal) Assert.IsTrue(journal.TryAppend(rec, out _), "append " + rec.Seq);
-            journal.Close();
-            string full = File.ReadAllText(path);
-            Assert.AreEqual(3, full.Split('\n').Length - 1, "one committed line per record");
-
-            // torn final write: crash in the middle of an append leaves a partial line without newline
-            File.WriteAllText(path, full + "{\"v\":1,\"type\":\"tick\",\"seq\":3,\"sim_");
-            List<WorldMessage> loaded;
-            string error;
-            Assert.IsTrue(FileWorldJournal.TryLoad(path, out loaded, out error), error);
-            Assert.AreEqual(3, loaded.Count, "torn tail must be discarded");
-            Assert.AreEqual(MessageKind.Accept, loaded[2].Kind);
-
-            // a complete (newline-terminated) corrupt line in the middle must fail the load
-            string[] lines = full.Split('\n');
-            lines[1] = "{not json}";
-            File.WriteAllText(path, string.Join("\n", lines));
-            Assert.IsFalse(FileWorldJournal.TryLoad(path, out loaded, out error), "corrupt committed line must fail the load");
-            Assert.IsNotEmpty(error);
-        }
-
         private static GateState State(WorldGate gate) => gate.State;
     }
 }

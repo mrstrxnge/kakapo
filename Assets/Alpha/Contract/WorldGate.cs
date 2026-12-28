@@ -112,6 +112,120 @@ namespace Alpha.Contract
         bool TryAppend(WorldMessage record, out string error);
     }
 
+    /// <summary>Derived state of a validated durable world journal (Restore contract).</summary>
+    public sealed class WorldJournalState
+    {
+        public long LastSimMs;
+        public string OpenOp;
+        public WorldMessage OpenAccept;
+        public WorldMessage PendingResult;
+        public readonly HashSet<string> ReservedOps = new HashSet<string>();
+    }
+
+    /// <summary>
+    /// The shared operation invariants of a world journal (same rules live, on restore and in the
+    /// Python life journal): contiguous seq, binding, time chain, start tick at sim 0; every op is
+    /// accepted exactly once; at most one op is open; progress/result require the open reservation
+    /// and must match its binding (base_seq, frame, generation); every op has at most one result;
+    /// no progress after the result. A validated journal is applied atomically or not at all.
+    /// </summary>
+    public static class WorldJournalRules
+    {
+        private sealed class OpInfo
+        {
+            public bool Done;
+            public long BaseSeq;
+            public string Frame;
+            public long Generation;
+        }
+
+        public static bool Validate(IReadOnlyList<WorldMessage> records, GateConfig cfg, out WorldJournalState state, out ContractError error)
+        {
+            state = null;
+            error = default;
+            if (records == null) return Fail(out error, ErrorCode.BadValue, "missing journal records");
+            var st = new WorldJournalState();
+            var ops = new Dictionary<string, OpInfo>(StringComparer.Ordinal);
+            string openOp = null;
+            long last = 0;
+            for (int i = 0; i < records.Count; i++)
+            {
+                WorldMessage r = records[i];
+                if (r == null || !r.IsWorldEvent) return Fail(out error, ErrorCode.BadValue, "journal record " + i + " is not a world event");
+                if (r.Seq != i) return Fail(out error, ErrorCode.BadValue, "journal seq gap at " + i + " (got " + r.Seq + ")");
+                if (r.World != cfg.World || r.Revision != cfg.Revision || r.Line != cfg.Line)
+                    return Fail(out error, ErrorCode.BindingMismatch, "journal record " + i + " belongs to another world binding");
+                if (i == 0 && (r.Kind != MessageKind.Tick || r.SimMs != 0 || r.FromMs != 0))
+                    return Fail(out error, ErrorCode.BadValue, "first journal record must be the start tick at sim_ms 0");
+                if (r.FromMs != last || r.SimMs < last)
+                    return Fail(out error, ErrorCode.BadValue, "journal time does not chain at seq " + i);
+                WorldMessage parsed;
+                ContractError perr;
+                if (!MessageParser.TryParse(MessageWriter.ToJson(r), out parsed, out perr))
+                    return Fail(out error, ErrorCode.BadValue, "journal record " + i + " is invalid: " + perr);
+
+                switch (r.Kind)
+                {
+                    case MessageKind.Tick:
+                        break;
+                    case MessageKind.Accept:
+                        if (r.Action == null) return Fail(out error, ErrorCode.BadValue, "accept without action at seq " + i);
+                        if (ops.ContainsKey(r.Op))
+                            return Fail(out error, ErrorCode.ProtocolConflict, "op '" + r.Op + "' accepted twice (seq " + i + ")");
+                        if (openOp != null)
+                            return Fail(out error, ErrorCode.ProtocolConflict, "operation '" + openOp + "' is still open; second accept '" + r.Op + "' refused (seq " + i + ")");
+                        ops[r.Op] = new OpInfo { BaseSeq = r.BaseSeq, Frame = r.Frame, Generation = r.Generation, Done = false };
+                        openOp = r.Op;
+                        st.OpenAccept = r.Clone();
+                        st.PendingResult = null; // an accept can only follow an acknowledged result
+                        break;
+                    case MessageKind.Progress:
+                        {
+                            OpInfo info;
+                            if (!ops.TryGetValue(r.Op, out info))
+                                return Fail(out error, ErrorCode.InvalidState, "progress without reserved op '" + r.Op + "' at seq " + i);
+                            if (info.Done)
+                                return Fail(out error, ErrorCode.InvalidState, "progress after result for op '" + r.Op + "' at seq " + i);
+                            if (openOp != r.Op)
+                                return Fail(out error, ErrorCode.InvalidState, "progress for op '" + r.Op + "' which is not open at seq " + i);
+                            if (r.Frame != info.Frame || r.Generation != info.Generation)
+                                return Fail(out error, ErrorCode.BadValue, "progress binding differs from reservation at seq " + i);
+                        }
+                        break;
+                    case MessageKind.Result:
+                        {
+                            OpInfo info;
+                            if (!ops.TryGetValue(r.Op, out info))
+                                return Fail(out error, ErrorCode.InvalidState, "result without reserved op '" + r.Op + "' at seq " + i);
+                            if (info.Done)
+                                return Fail(out error, ErrorCode.ProtocolConflict, "second result for op '" + r.Op + "' at seq " + i);
+                            if (openOp != r.Op)
+                                return Fail(out error, ErrorCode.InvalidState, "result for op '" + r.Op + "' which is not open at seq " + i);
+                            if (r.BaseSeq != info.BaseSeq || r.Frame != info.Frame || r.Generation != info.Generation)
+                                return Fail(out error, ErrorCode.BadValue, "result binding differs from reservation at seq " + i);
+                            info.Done = true;
+                            openOp = null;
+                            st.PendingResult = r.Clone();
+                        }
+                        break;
+                }
+                last = r.SimMs;
+            }
+            st.LastSimMs = last;
+            st.OpenOp = openOp;
+            if (openOp == null) st.OpenAccept = null;
+            foreach (string op in ops.Keys) st.ReservedOps.Add(op);
+            state = st;
+            return true;
+        }
+
+        private static bool Fail(out ContractError error, ErrorCode code, string detail)
+        {
+            error = new ContractError(code, detail);
+            return false;
+        }
+    }
+
     /// <summary>
     /// Unity side of the minimal world/service contract (handoff chapter 9).
     /// Pure state machine: no Unity types, clock injected, journal in memory.
@@ -243,67 +357,35 @@ namespace Alpha.Contract
                 return false;
             }
             var list = new List<WorldMessage>(records);
-            long last = 0;
-            for (int i = 0; i < list.Count; i++)
-            {
-                WorldMessage r = list[i];
-                if (r == null || !r.IsWorldEvent) { error = Fail(ErrorCode.BadValue, "journal record " + i + " is not a world event"); return false; }
-                if (r.Seq != i) { error = Fail(ErrorCode.BadValue, "journal seq gap at " + i + " (got " + r.Seq + ")"); return false; }
-                if (r.World != _cfg.World || r.Revision != _cfg.Revision || r.Line != _cfg.Line)
-                {
-                    error = Fail(ErrorCode.BindingMismatch, "journal record " + i + " belongs to another world binding");
-                    return false;
-                }
-                if (i == 0 && (r.Kind != MessageKind.Tick || r.SimMs != 0 || r.FromMs != 0))
-                {
-                    error = Fail(ErrorCode.BadValue, "first journal record must be the start tick at sim_ms 0");
-                    return false;
-                }
-                if (r.FromMs != last || r.SimMs < last)
-                {
-                    error = Fail(ErrorCode.BadValue, "journal time does not chain at seq " + i);
-                    return false;
-                }
-                WorldMessage parsed;
-                ContractError perr;
-                if (!MessageParser.TryParse(MessageWriter.ToJson(r), out parsed, out perr))
-                {
-                    error = Fail(ErrorCode.BadValue, "journal record " + i + " is invalid: " + perr);
-                    return false;
-                }
-                last = r.SimMs;
-            }
+            WorldJournalState st;
+            // All invariants (including the op grammar: single open op, no second accept/result,
+            // no progress/result without reservation) are checked before anything is applied.
+            if (!WorldJournalRules.Validate(list, _cfg, out st, out error)) return false;
+
             for (int i = 0; i < list.Count; i++) _journal.Add(list[i].Clone());
-            _lastSimMs = last;
+            _lastSimMs = st.LastSimMs;
             _reservedOps.Clear();
-            Window open = null;
-            _pendingResult = null;
-            for (int i = 0; i < _journal.Count; i++)
+            foreach (string op in st.ReservedOps) _reservedOps.Add(op);
+            _pendingResult = st.PendingResult != null ? st.PendingResult.Clone() : null;
+            if (st.OpenAccept != null)
             {
-                WorldMessage r = _journal[i];
-                if (r.Kind == MessageKind.Tick) continue;
-                if (r.Op != null) _reservedOps.Add(r.Op);
-                if (r.Kind == MessageKind.Accept)
+                WorldMessage a = st.OpenAccept;
+                _window = new Window
                 {
-                    open = new Window
-                    {
-                        Op = r.Op,
-                        BaseSeq = r.BaseSeq,
-                        Frame = r.Frame,
-                        PoseSeq = r.PoseSeq,
-                        Generation = r.Generation,
-                        AcceptedAction = r.Action != null ? r.Action.Clone() : null,
-                        ProposalAccepted = true,
-                        Completed = false,
-                    };
-                }
-                else if (r.Kind == MessageKind.Result)
-                {
-                    if (open != null && open.Op == r.Op) open.Completed = true;
-                    _pendingResult = r.Clone();
-                }
+                    Op = a.Op,
+                    BaseSeq = a.BaseSeq,
+                    Frame = a.Frame,
+                    PoseSeq = a.PoseSeq,
+                    Generation = a.Generation,
+                    AcceptedAction = a.Action != null ? a.Action.Clone() : null,
+                    ProposalAccepted = true,
+                    Completed = false,
+                };
             }
-            _window = open != null && !open.Completed ? open : null;
+            else
+            {
+                _window = null;
+            }
             return true;
         }
 
@@ -765,6 +847,12 @@ namespace Alpha.Contract
 
         public bool CompleteOperation(string status, Sensed sensed, long simMs, long poseSeq, out WorldMessage result, out ContractError error)
         {
+            return CompleteOperation(status, sensed, simMs, poseSeq, null, out result, out error);
+        }
+
+        /// <summary>Completes an accepted operation; pose carries the physical facts measured with the result (persisted atomically with it).</summary>
+        public bool CompleteOperation(string status, Sensed sensed, long simMs, long poseSeq, PoseFact pose, out WorldMessage result, out ContractError error)
+        {
             result = null;
             error = default;
             if (!HasUnfinishedOperation)
@@ -802,6 +890,7 @@ namespace Alpha.Contract
                 Status = status,
                 SimMs = simMs,
                 Sensed = sensed != null ? sensed.Clone() : new Sensed(),
+                Pose = pose != null ? pose.Clone() : null,
                 PoseSeq = poseSeq,
                 BaseSeq = _window.BaseSeq,
                 FromMs = _lastSimMs,
