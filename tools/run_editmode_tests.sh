@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs the EditMode test suite headless and prints a summary.
+# Runs the EditMode test suite headless; fails on any failed, skipped, inconclusive or
+# missing mandatory test (minimum count via EXPECT_MIN_EDITMODE, default 57).
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 UNITY="${UNITY_EDITOR:-/Applications/Unity/Hub/Editor/6000.7.1f1/Unity.app/Contents/MacOS/Unity}"
@@ -16,7 +17,7 @@ if [ ! -f "$RESULTS" ]; then
   tail -40 "$LOG"
   exit 1
 fi
-python3 "$ROOT/tools/check_test_results.py" "$RESULTS"
+python3 "$ROOT/tools/check_test_results.py" "$RESULTS" --min-total "${EXPECT_MIN_EDITMODE:-57}"
 STATUS=$?
 echo "UNITY_EXIT=$CODE"
 exit "$STATUS"

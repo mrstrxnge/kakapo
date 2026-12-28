@@ -231,9 +231,11 @@ namespace Alpha.Tests.EditMode
             Assert.IsTrue(f.Gate.CompleteOperation("applied", new Sensed { Contact = true, Load = "present" }, 200, 1, out result, out err), err.ToString());
             Assert.IsTrue(f.Gate.Disconnect(out err));
             var outcome = f.Connect(processed: 0, sim: 0, openOp: obs.Op);
-            Assert.AreEqual(1, outcome.Replays.Count);
-            Assert.AreEqual(MessageKind.Result, outcome.Replays[0].Record.Kind);
+            Assert.AreEqual(2, outcome.Replays.Count);
+            Assert.AreEqual(MessageKind.Accept, outcome.Replays[0].Record.Kind);
             Assert.AreEqual(1, outcome.Replays[0].Record.Seq);
+            Assert.AreEqual(MessageKind.Result, outcome.Replays[1].Record.Kind);
+            Assert.AreEqual(2, outcome.Replays[1].Record.Seq);
             f.ReconcileDone();
             Assert.AreEqual(GateState.AwaitingAck, f.Gate.State);
         }
@@ -404,7 +406,7 @@ namespace Alpha.Tests.EditMode
             Assert.IsTrue(f.Gate.CompleteOperation("applied", None(), 1000, 2, out result, out err), err.ToString());
             Assert.AreEqual(GateState.AwaitingAck, f.Gate.State);
             Assert.AreEqual(ProposalDisposition.Duplicate, f.Gate.ReceivePropose(p, out err));
-            Assert.AreEqual(2, f.Gate.Journal.Count);
+            Assert.AreEqual(3, f.Gate.Journal.Count);
             Assert.AreEqual(GateState.AwaitingAck, f.Gate.State);
         }
 
@@ -439,7 +441,7 @@ namespace Alpha.Tests.EditMode
             ContractError err;
             Assert.IsTrue(f.Gate.CompleteOperation("applied", new Sensed { Contact = true, Load = "present" }, 400, 2, out result, out err), err.ToString());
             Assert.AreEqual(MessageKind.Result, result.Kind);
-            Assert.AreEqual(1, result.Seq);
+            Assert.AreEqual(2, result.Seq);
             Assert.AreEqual(0, result.FromMs);
             Assert.AreEqual(400, result.SimMs);
             Assert.AreEqual(0, result.BaseSeq);
@@ -484,7 +486,7 @@ namespace Alpha.Tests.EditMode
 
             var outcome = f.Connect(processed: 0, sim: 0);
             Assert.AreEqual("s2", outcome.Session);
-            Assert.AreEqual(1, outcome.Replays.Count);
+            Assert.AreEqual(2, outcome.Replays.Count);
             f.ReconcileDone();
             Assert.AreEqual(GateState.AwaitingAck, f.Gate.State);
 
@@ -509,12 +511,12 @@ namespace Alpha.Tests.EditMode
             Assert.IsTrue(f.Gate.CompleteOperation("applied", None(), 200, 1, out result, out err));
             Assert.IsTrue(f.Gate.Disconnect(out err));
 
-            // service processed seq 1 but its ack got lost
-            var outcome = f.Connect(processed: 1, sim: 200);
+            // service processed seq 2 (accept + result) but the ack got lost
+            var outcome = f.Connect(processed: 2, sim: 200);
             // Lost ACK: the open result is replayed for comparison right in the handshake.
             Assert.AreEqual(1, outcome.Replays.Count);
             Assert.AreEqual(MessageKind.Result, outcome.Replays[0].Record.Kind);
-            Assert.AreEqual(1, outcome.Replays[0].Record.Seq);
+            Assert.AreEqual(2, outcome.Replays[0].Record.Seq);
             f.ReconcileDone();
             Assert.AreEqual(GateState.AwaitingAck, f.Gate.State);
 
@@ -630,7 +632,7 @@ namespace Alpha.Tests.EditMode
             ContractError err;
             Assert.IsTrue(f.Gate.AppendProgress(new CaptureSnapshot { Frame = obs.Frame, PoseSeq = 2, Seq = 0, SimMs = 100 }, new Sensed { Load = "present" }, 100, out progress, out err), err.ToString());
             Assert.AreEqual(MessageKind.Progress, progress.Kind);
-            Assert.AreEqual(1, progress.Seq);
+            Assert.AreEqual(2, progress.Seq);
             Assert.AreEqual(0, progress.FromMs);
             Assert.AreEqual(obs.Op, progress.Op);
             Assert.AreEqual("f1", progress.Frame);
@@ -639,13 +641,13 @@ namespace Alpha.Tests.EditMode
 
             WorldMessage result;
             Assert.IsTrue(f.Gate.CompleteOperation("applied", new Sensed { Load = "present" }, 300, 3, out result, out err), err.ToString());
-            Assert.AreEqual(2, result.Seq);
+            Assert.AreEqual(3, result.Seq);
             Assert.AreEqual(100, result.FromMs);
             Assert.AreEqual(300, result.SimMs);
             Assert.AreEqual(obs.Op, result.Op);
             Assert.AreEqual(3, result.PoseSeq);
             Assert.AreEqual(GateState.AwaitingAck, f.Gate.State);
-            Assert.AreEqual(3, f.Gate.Journal.Count);
+            Assert.AreEqual(4, f.Gate.Journal.Count);
         }
 
         [Test]

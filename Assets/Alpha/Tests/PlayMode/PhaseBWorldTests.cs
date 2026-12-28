@@ -105,6 +105,125 @@ namespace Alpha.Tests.PlayMode
             return n;
         }
 
+        private static int CountReddish(Texture2D tex)
+        {
+            Color32[] px = tex.GetPixels32();
+            int n = 0;
+            for (int i = 0; i < px.Length; i++)
+            {
+                if (px[i].r > 70 && px[i].r > px[i].g * 1.6f && px[i].r > px[i].b * 1.6f) n++;
+            }
+            return n;
+        }
+
+        [UnityTest]
+        public IEnumerator Layers_ExplicitMatrix_AndMasks_KeepObserverAndDebugOutOfTheEye()
+        {
+            AlphaLayers.ConfigureCollisionMatrix();
+            Assert.IsFalse(Physics.GetIgnoreLayerCollision(AlphaLayers.Observer, AlphaLayers.World),
+                "the observer must collide with static world geometry");
+            Assert.IsTrue(Physics.GetIgnoreLayerCollision(AlphaLayers.Observer, AlphaLayers.Body),
+                "the observer must not collide with the agent");
+            Assert.IsTrue(Physics.GetIgnoreLayerCollision(AlphaLayers.Observer, AlphaLayers.Interactable),
+                "the observer must not touch movable/fixed objects");
+            Assert.IsTrue(Physics.GetIgnoreLayerCollision(AlphaLayers.Observer, AlphaLayers.ObserverDebug));
+            Assert.IsTrue(Physics.GetIgnoreLayerCollision(AlphaLayers.ObserverDebug, AlphaLayers.World));
+
+            Assert.AreEqual(AlphaLayers.Body, _refs.Rig.gameObject.layer, "agent body layer");
+            Assert.AreEqual(AlphaLayers.Observer, _refs.Observer.gameObject.layer, "observer layer");
+            Assert.AreEqual(AlphaLayers.World, _refs.Floor.layer, "world geometry layer");
+            Assert.AreEqual(AlphaLayers.World, _refs.WallBack.layer);
+            Assert.AreEqual(AlphaLayers.Interactable, _refs.Object.layer, "authored object layer");
+            Assert.AreEqual(AlphaLayers.ObserverDebug, _refs.DebugMarker.layer);
+            Assert.AreEqual((1 << AlphaLayers.World) | (1 << AlphaLayers.Interactable), AlphaLayers.EyeMask);
+            Assert.AreEqual(0, AlphaLayers.EyeMask & (1 << AlphaLayers.Observer));
+            Assert.AreEqual(0, AlphaLayers.EyeMask & (1 << AlphaLayers.ObserverDebug));
+            Assert.AreEqual(0, AlphaLayers.EyeMask & (1 << AlphaLayers.Body));
+            Assert.AreEqual(AlphaLayers.EyeMask, _refs.Eyes.EyeCamera.cullingMask, "eye camera must use the eye mask");
+            Assert.AreEqual(0, _refs.ObserverCamera.cullingMask & (1 << AlphaLayers.Observer));
+            Assert.AreNotEqual(0, _refs.ObserverCamera.cullingMask & (1 << AlphaLayers.Interactable));
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator AuthoredObjectOnWorldLayer_StaysVisibleInPov()
+        {
+            // "Authored world layer": an object on the non-default Interactable layer must still be
+            // part of the eye image (it sits on the table right in front of the spawn view).
+            _refs.World.StartSimulation();
+            yield return WaitFixed(2);
+            _refs.World.Pause();
+
+            EyeSensor.CapturedFrame frame = null;
+            yield return CaptureEye(f => frame = f);
+            Texture2D eyeTex = Decode(frame.Png);
+            try
+            {
+                Assert.Greater(CountReddish(eyeTex), 10, "authored object on the Interactable world layer is invisible in the POV");
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(eyeTex);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator ObserverCrossingAgentPath_DoesNotChangeExperiment()
+        {
+            // Run 1 (control): scripted agent walk, observer not moved.
+            _refs.World.StartSimulation();
+            yield return WaitFixed(2);
+            string err;
+            Assert.IsTrue(_refs.Body.TryStart(BodyCommand.Go(0.8f), out err), err);
+            CommandOutcome control = null;
+            yield return WaitOutcome(BodyCommandKind.Go, 10f, o => control = o);
+            yield return WaitFixed(1);
+            PoseSample controlPose = _refs.Rig.LastPose.Clone();
+            long controlSeq = _refs.World.WorldSeq;
+            long controlSim = _refs.World.Clock.SimMs;
+            int controlSteps = _refs.World.StepsExecuted;
+
+            // Run 2: identical run, but the observer walks straight across the agent's path.
+            UnityEngine.Object.DestroyImmediate(_refs.Root);
+            _refs = SmallRoom.Build();
+            _refs.World.CheckpointPath = _checkpointPath;
+            _refs.World.StartSimulation();
+            yield return WaitFixed(2);
+
+            ObserverCameraController obs = _refs.Observer;
+            obs.Teleport(new Vector3(1.2f, 0.02f, -1.35f));
+            obs.SetLook(270f, 0f); // faces -X, across the agent's way (agent at x=0 walking +Z)
+            Assert.IsTrue(_refs.Body.TryStart(BodyCommand.Go(0.8f), out err), err);
+            CommandOutcome crossed = null;
+            float elapsed = 0f;
+            while (elapsed < 10f)
+            {
+                obs.MoveFor(0.02f, new Vector2(0f, 1f), false);
+                CommandOutcome o;
+                if (_refs.Body.TryTakeOutcome(out o) && o.Kind == BodyCommandKind.Go)
+                {
+                    crossed = o;
+                    break;
+                }
+                elapsed += Time.unscaledDeltaTime;
+                yield return null;
+            }
+            Assert.IsNotNull(crossed, "agent walk never finished");
+            yield return WaitFixed(1);
+            Assert.Less(obs.transform.position.x, -0.2f, "observer did not actually cross the agent's path");
+
+            Assert.AreEqual(control.Status, crossed.Status, "status changed by observer crossing");
+            Assert.AreEqual(control.Reason, crossed.Reason, "collision reason changed by observer crossing");
+            Assert.AreEqual(control.Achieved, crossed.Achieved, 1e-4f, "achieved distance changed by observer crossing");
+            PoseSample crossedPose = _refs.Rig.LastPose;
+            Assert.AreEqual(controlPose.Feet.x, crossedPose.Feet.x, 1e-4f, "agent x changed by observer crossing");
+            Assert.AreEqual(controlPose.Feet.z, crossedPose.Feet.z, 1e-4f, "agent z changed by observer crossing");
+            Assert.AreEqual(controlPose.BodyYawDeg, crossedPose.BodyYawDeg, 1e-3f, "agent yaw changed by observer crossing");
+            Assert.AreEqual(controlSeq, _refs.World.WorldSeq, "world sequence changed by observer crossing");
+            Assert.AreEqual(controlSim, _refs.World.Clock.SimMs, "sim time changed by observer crossing");
+            Assert.AreEqual(controlSteps, _refs.World.StepsExecuted, "step count changed by observer crossing");
+        }
+
         [UnityTest]
         public IEnumerator Spawn_FeetOnFloor_Grounded_EyeAtConfiguredHeight()
         {
@@ -387,7 +506,7 @@ namespace Alpha.Tests.PlayMode
         [UnityTest]
         public IEnumerator ThinWall_BlocksWalk_ReportsMeasuredDistance_ThenNewDirectionWorks()
         {
-            SmallRoom.MakeBox(_refs.Root.transform, "TestThinWall", new Vector3(0f, 1.0f, -0.55f), new Vector3(2.4f, 2.0f, 0.02f), new Color(0.9f, 0.9f, 0.9f), 0);
+            SmallRoom.MakeBox(_refs.Root.transform, "TestThinWall", new Vector3(0f, 1.0f, -0.55f), new Vector3(2.4f, 2.0f, 0.02f), new Color(0.9f, 0.9f, 0.9f), AlphaLayers.World);
 
             _refs.World.StartSimulation();
             yield return WaitFixed(2);

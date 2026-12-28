@@ -170,6 +170,43 @@ Gemeinsame Bindung: `v=1`, `type`, `session`, `world`, `revision`, `line`, `gene
 - Offen: Profilidentität gegen Journal binden (P1-5), Commit-Punkt/Fehlerszenarien (P1-6),
   Transport/Handshake zum Gate, Verdichtung, Selbstbezeichnung (T22), Modelladapter.
 
+## Fundament finalisieren: Weltjournal, Commit-Punkt, `accept`, Layer (29.12.2026)
+
+- **Weltjournal mit einem Commit-Punkt**: `FileWorldJournal` (`Assets/Alpha/Runtime`, Datei
+  `world_journal.jsonl`, eine kanonische JSON-Zeile je Datensatz). Schreiben + `Flush(true)` (fsync)
+  ist der einzige Commit-Punkt der Welt. `WorldGate` bekommt den Sink über `GateConfig.Sink`
+  (`IWorldJournalSink`) und ruft ihn für **jeden** Journal-Datensatz vor der Wirkung:
+  Start-Tick/Ticks, `accept` (Op-Reservierung), `progress`, `result`. Ein Schreibfehler setzt
+  `ErrorCode.StorageFailed`, sperrt das Gate und erzeugt **keinen** Datensatz und kein
+  Erfolgsresultat; ein erfolgreicher `CompleteOperation`-Retry hebt nur die Storage-Sperre auf,
+  Konflikt-Sperren bleiben. `WorldGate.Restore(records)` stellt ein Gate aus dem Journal wieder
+  her (lückenlose `seq 0..N`, Bindung, Start-Tick, Zeitkette); ein angenommener Auftrag ohne
+  Ergebnis bleibt offen (Confirm verweigert, nie automatische Wiederholung) und das letzte
+  `result` bleibt pending (Lost-ACK-Replay → erneutes ACK). Laden: ein abgeschnittener letzter
+  Zeilenrest ohne `\n` (Torn Write) wird verworfen; eine vollständige kaputte Zeile oder
+  Korruption davor lässt den Load scheitern (Welt bleibt gesperrt, kein stiller Reset).
+- **Vertrag `accept` (Welt-Event mit seq)**: Felder `seq, sim_ms, from_ms, op, base_seq, frame,
+  pose_seq, action`; Regeln `base_seq < seq`, `from_ms ≤ sim_ms`, IDs/Action wie `propose`.
+  Der akzeptierte Auftrag wird damit **vor dem Motorstart** dauerhaft reserviert (Seq wird
+  verbraucht, Zeitdelta 0). Gültiges Fixture `examples/accept.json`, ungültiges
+  `invalid/accept_base_seq.json` (BadValue) → 14 valide / 34 invalide Fixtures. Python-Spiegel
+  (`MESSAGE_TYPES`, `WORLD_EVENT_TYPES`, Parser/Serializer, Journal-Ops) siehe Service-Abschnitt.
+- **Layer und ausdrückliche Kollisionsmatrix**: World=6, Body=8, ObserverDebug=9,
+  Interactable=10, Observer=11 (Namen in `ProjectSettings/TagManager.asset`). Regeln in
+  `AlphaLayers.Rules`/`ConfigureCollisionMatrix()` (bei `SmallRoom.Build`) und persistiert in
+  `ProjectSettings/DynamicsManager.asset`: Beobachter kollidiert nur mit World; nicht mit Body,
+  Interactable, ObserverDebug oder sich selbst; ObserverDebug ohne jede Physik. Sichtbarkeit:
+  `EyeMask = World | Interactable` (authored objects sind im Augenbild, egal auf welchem
+  Welt-Layer; nie Body, Observer, Debug), `ObserverMask = World | Body | Interactable |
+  ObserverDebug`. Boden/Wände/Tisch → World, Gegenstand → Interactable, Körper-GO → Body,
+  Beobachter-GO und `ObserverView` → Observer. Abnahmetest:
+  `ObserverCrossingAgentPath_DoesNotChangeExperiment` (gleicher Agentenlauf mit/ohne Beobachter,
+  der den Weg kreuzt: Status, erreichte Strecke, Pose, `world_seq`, Sim-Zeit, Schrittanzahl gleich).
+- **Test-Harness streng**: `tools/check_test_results.py --min-total N` wertet übersprungene,
+  inkonklusive, fehlgeschlagene oder fehlende Pflichtprüfungen als Fehler; `run_editmode_tests.sh`
+  (min 57), `run_playmode_tests.sh` (min 21), `tools/run_service_tests.sh` (min 48, wird mit den
+  neuen Service-Tests angehoben).
+
 ## Beobachter: Erste-Person-Steuerung (Input System + CharacterController)
 
 - Der Mensch steht als normaler Erste-Person-Läufer im Raum: `CharacterController` (Höhe 1,8 m,

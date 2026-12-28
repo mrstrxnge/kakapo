@@ -62,6 +62,9 @@ namespace Alpha.Contract
         public string Line = "b1";
         public string ProfileKey = "p1";
         public long ChoiceBudgetMs = 8000;
+
+        /// <summary>Optional durable world journal sink: every journaled record is fsynced there before the gate acts on it.</summary>
+        public IWorldJournalSink Sink;
         /// <summary>Optional deterministic factories for tests; default uses random session ids and o1,o2,...</summary>
         public Func<string> SessionIdFactory;
         public Func<string> OpIdFactory;
@@ -103,10 +106,17 @@ namespace Alpha.Contract
         public WindowCloseReason Reason;
     }
 
+    /// <summary>Durable append target for world journal records (one record = one line, fsync before returning true).</summary>
+    public interface IWorldJournalSink
+    {
+        bool TryAppend(WorldMessage record, out string error);
+    }
+
     /// <summary>
     /// Unity side of the minimal world/service contract (handoff chapter 9).
     /// Pure state machine: no Unity types, clock injected, journal in memory.
-    /// The world runtime persists what this gate records; the gate assigns seq/sim_ms.
+    /// When a sink is configured, every journaled record (start/world ticks, op reservation
+    /// "accept", progress, result) is committed there before the gate acts on it.
     /// </summary>
     public sealed class WorldGate
     {
@@ -194,6 +204,107 @@ namespace Alpha.Contract
         {
             return new ContractError(_lockCode == ErrorCode.None ? ErrorCode.ProtocolConflict : _lockCode,
                 "world is locked (" + _lockCode + "): " + detail);
+        }
+
+        /// <summary>
+        /// Appends a journaled record: durable sink first (the single commit point), then memory.
+        /// A sink failure changes nothing in the journal and locks the gate (no false success result).
+        /// </summary>
+        private bool AppendPersisted(WorldMessage message, out ContractError error)
+        {
+            error = default;
+            if (_cfg.Sink != null)
+            {
+                string sinkError;
+                if (!_cfg.Sink.TryAppend(message.Clone(), out sinkError))
+                {
+                    error = new ContractError(ErrorCode.StorageFailed, "world journal write failed: " + sinkError);
+                    EngageLock(ErrorCode.StorageFailed);
+                    return false;
+                }
+            }
+            _journal.Add(message.Clone());
+            return true;
+        }
+
+        /// <summary>
+        /// Restores a gate from a durable, contiguous world journal (crash recovery). The gate ends
+        /// Disconnected with Reconciling facts still to be agreed on Connect (fresh handshake).
+        /// An accepted operation without a result stays open (must be finalized, never re-executed);
+        /// the last result stays pending until the service acknowledges it again.
+        /// </summary>
+        public bool Restore(IEnumerable<WorldMessage> records, out ContractError error)
+        {
+            error = default;
+            if (records == null) { error = Fail(ErrorCode.BadValue, "missing journal records"); return false; }
+            if (_state != GateState.Disconnected || _journal.Count != 0)
+            {
+                error = Fail(ErrorCode.InvalidState, "restore requires a fresh, empty gate");
+                return false;
+            }
+            var list = new List<WorldMessage>(records);
+            long last = 0;
+            for (int i = 0; i < list.Count; i++)
+            {
+                WorldMessage r = list[i];
+                if (r == null || !r.IsWorldEvent) { error = Fail(ErrorCode.BadValue, "journal record " + i + " is not a world event"); return false; }
+                if (r.Seq != i) { error = Fail(ErrorCode.BadValue, "journal seq gap at " + i + " (got " + r.Seq + ")"); return false; }
+                if (r.World != _cfg.World || r.Revision != _cfg.Revision || r.Line != _cfg.Line)
+                {
+                    error = Fail(ErrorCode.BindingMismatch, "journal record " + i + " belongs to another world binding");
+                    return false;
+                }
+                if (i == 0 && (r.Kind != MessageKind.Tick || r.SimMs != 0 || r.FromMs != 0))
+                {
+                    error = Fail(ErrorCode.BadValue, "first journal record must be the start tick at sim_ms 0");
+                    return false;
+                }
+                if (r.FromMs != last || r.SimMs < last)
+                {
+                    error = Fail(ErrorCode.BadValue, "journal time does not chain at seq " + i);
+                    return false;
+                }
+                WorldMessage parsed;
+                ContractError perr;
+                if (!MessageParser.TryParse(MessageWriter.ToJson(r), out parsed, out perr))
+                {
+                    error = Fail(ErrorCode.BadValue, "journal record " + i + " is invalid: " + perr);
+                    return false;
+                }
+                last = r.SimMs;
+            }
+            for (int i = 0; i < list.Count; i++) _journal.Add(list[i].Clone());
+            _lastSimMs = last;
+            _reservedOps.Clear();
+            Window open = null;
+            _pendingResult = null;
+            for (int i = 0; i < _journal.Count; i++)
+            {
+                WorldMessage r = _journal[i];
+                if (r.Kind == MessageKind.Tick) continue;
+                if (r.Op != null) _reservedOps.Add(r.Op);
+                if (r.Kind == MessageKind.Accept)
+                {
+                    open = new Window
+                    {
+                        Op = r.Op,
+                        BaseSeq = r.BaseSeq,
+                        Frame = r.Frame,
+                        PoseSeq = r.PoseSeq,
+                        Generation = r.Generation,
+                        AcceptedAction = r.Action != null ? r.Action.Clone() : null,
+                        ProposalAccepted = true,
+                        Completed = false,
+                    };
+                }
+                else if (r.Kind == MessageKind.Result)
+                {
+                    if (open != null && open.Op == r.Op) open.Completed = true;
+                    _pendingResult = r.Clone();
+                }
+            }
+            _window = open != null && !open.Completed ? open : null;
+            return true;
         }
 
         /// <summary>Every outgoing message is checked against the contract parser before it may leave the gate.</summary>
@@ -527,6 +638,28 @@ namespace Alpha.Contract
                 return ProposalDisposition.Rejected;
             }
 
+            // Durable op reservation: the accepted operation is committed to the world journal BEFORE
+            // the motor may start; a crash/restart can therefore never lose or repeat it silently.
+            var accept = new WorldMessage
+            {
+                Kind = MessageKind.Accept,
+                Session = _session,
+                World = _cfg.World,
+                Revision = _cfg.Revision,
+                Line = _cfg.Line,
+                Generation = _window.Generation,
+                Seq = _journal.Count,
+                SimMs = _lastSimMs,
+                FromMs = _lastSimMs,
+                Op = _window.Op,
+                BaseSeq = _window.BaseSeq,
+                Frame = _window.Frame,
+                PoseSeq = _window.PoseSeq,
+                Action = proposal.Action.Clone(),
+            };
+            if (!ValidateGenerated(accept, out error)) return ProposalDisposition.Rejected;
+            if (!AppendPersisted(accept, out error)) return ProposalDisposition.Rejected;
+
             _window.ProposalAccepted = true;
             _window.AcceptedAction = proposal.Action.Clone();
             _state = GateState.Executing;
@@ -586,7 +719,7 @@ namespace Alpha.Contract
                 FromMs = _lastSimMs,
             };
             if (!ValidateGenerated(tick, out error)) { tick = null; return false; }
-            _journal.Add(tick.Clone());
+            if (!AppendPersisted(tick, out error)) { tick = null; return false; }
             _lastSimMs = simMs;
             return true;
         }
@@ -625,7 +758,7 @@ namespace Alpha.Contract
                 Sensed = sensed != null ? sensed.Clone() : new Sensed(),
             };
             if (!ValidateGenerated(progress, out error)) { progress = null; return false; }
-            _journal.Add(progress.Clone());
+            if (!AppendPersisted(progress, out error)) { progress = null; return false; }
             _lastSimMs = simMs;
             return true;
         }
@@ -674,11 +807,14 @@ namespace Alpha.Contract
                 FromMs = _lastSimMs,
             };
             if (!ValidateGenerated(result, out error)) { result = null; return false; }
-            _journal.Add(result.Clone());
+            if (!AppendPersisted(result, out error)) { result = null; return false; }
             _lastSimMs = simMs;
             _pendingResult = result.Clone();
             _window.Completed = true;
+            // A storage lock is cleared by the successful retry itself; conflict locks stay.
+            if (_lockCode == ErrorCode.StorageFailed) _lockCode = ErrorCode.None;
             if (_state == GateState.Executing) _state = GateState.AwaitingAck;
+            else if (_state == GateState.Locked && _lockCode == ErrorCode.None) _state = GateState.AwaitingAck;
             return true;
         }
 

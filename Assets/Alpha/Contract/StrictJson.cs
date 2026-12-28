@@ -29,6 +29,7 @@ namespace Alpha.Contract
         InvalidState,
         ReconcileConflict,
         NoPendingAck,
+        StorageFailed,
     }
 
     public readonly struct ContractError

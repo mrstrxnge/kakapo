@@ -52,6 +52,10 @@
     {
       "file": "examples/ack_after_replay.json",
       "type": "ack"
+    },
+    {
+      "file": "examples/accept.json",
+      "type": "accept"
     }
   ],
   "invalid": [
@@ -186,6 +190,10 @@
     {
       "file": "invalid/sensed_unknown_field.json",
       "error": "UnknownField"
+    },
+    {
+      "file": "invalid/accept_base_seq.json",
+      "error": "BadValue"
     }
   ]
 }

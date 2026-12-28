@@ -8,7 +8,7 @@ C, D-Verdrahtung, E, F offen.**
 ## Jetzt
 - Repo: https://github.com/mrstrxnge/kakapo · `main` (dieser Commit ist der jüngste). Arbeitsbaum sauber.
 - Arbeitsort: `~/Developer/kakapo` (nicht iCloud).
-- Verifiziert zuletzt: EditMode **50/50**, PlayMode **18/18** (Editor + Metal), Service **48/48** (unittest, 0,5 s).
+- Verifiziert zuletzt: EditMode **57/57**, PlayMode **21/21** (Editor + Metal), Service **48/48** (unittest; Python-Block des Auftrags „Fundament finalisieren" läuft).
 - Player `out/player/Kakapo.app`: Stamp `54fd026`, dirty=false, 75 MB, Bundle `com.mrstrxnge.Kakapo` 0.0.1
   — gebaut, gestartet (open -g), Log ohne Fehler; GUI-Abnahme (WASD/Maus/Shift/P) durch Lukas steht aus.
 - Alle Angaben waren beim Schreiben wahr und sind vor erneutem Handeln zu prüfen.
@@ -89,8 +89,9 @@ Editor/Szene → Unity (Welt, Körper, Sensoren) → WorldGate/Weltjournal ─�
 
 ## Befehle
 ```
-tools/run_editmode_tests.sh     # 50 Tests, headless (~40 s)
-tools/run_playmode_tests.sh     # 18 Tests, Editor + Metal (~1–2 min)
+tools/run_editmode_tests.sh     # 57 Tests min (Pflichtprüfung), headless (~40 s)
+tools/run_playmode_tests.sh     # 21 Tests min, Editor + Metal (~1–2 min)
+tools/run_service_tests.sh      # Python-Tests + Mindestanzahl-Prüfung
 tools/build_scene.sh            # SmallRoom.unity neu erzeugen (macht Git dirty)
 tools/setup_input_actions.sh    # InputSystem_Actions.inputactions erzeugen/zuweisen (idempotent)
 tools/build_player.sh           # out/player/Kakapo.app + BuildStamp.txt (vorher committen → dirty=false)
@@ -116,6 +117,17 @@ Offizielle Unity-Skills (Unity-Technologies/skills, Unity Companion License) lie
 - Lebensdienst: Bindung (profile, world, revision, line); Zeit nur aus bestätigten Intervallen; flock + Registry; `close()` terminal; Korruption → letzter intakter Stand + Sperre, nie stiller Reset.
 - Build-Stamp vor Build aus `git status`/`rev-parse`; Szene nie im Player-Build neu erzeugen. Lukas' Prinzip: keine Eigenbau-Experimente, zuerst offizielle/fundierte Lösung.
 - Subagenten erlaubt; deren Ergebnis-Turns blockieren `git push` (unattended) → lokal committen, Push im User-Turn.
+
+## Auftrag „Fundament finalisieren" (29.12.2026)
+Umgesetzt und getestet: `accept`-Reservierung vor Motorstart (Vertrag v1 + Fixtures 14/34), persistentes
+Weltjournal (`FileWorldJournal`, fsync-Commit-Punkt, `IWorldJournalSink`), `WorldGate.Restore`
+(Crash-Wiederaufbau, offener Auftrag bleibt offen, Lost-ACK-Replay), Storage-Fehler → Sperre ohne
+Erfolgsresultat, Layer/Kollisionsmatrix (World 6, Body 8, ObserverDebug 9, Interactable 10, Observer 11;
+Beobachter kollidiert nur mit World; EyeMask World|Interactable), Abnahmetest Beobachter kreuzt Agentenweg,
+strengere Testskripte (`--min-total`, skipped = Fehler). **Offen**: Python-Teil (Profil-ID/Commit-Punkt/accept)
+im Subagent, Transport + deterministischer Testdienst + `WorldLink` (Unity↔Python-Durchstich), die
+Prozessabsturz-/Verbindungs-/Neustart-/20-min-Abnahmefälle, Player-Neubau und Abschlussbericht.
+Details `docs/ALPHA_STATE.md` Abschnitt „Fundament finalisieren".
 
 ## Offene Fäden / nächster Schritt
 1. **H3 (P0-7)**: minimaler End-to-End-Durchstich Unity ↔ Python über simplen lokalen Transport: `WorldGate` in

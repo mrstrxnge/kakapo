@@ -40,6 +40,7 @@ namespace Alpha.Runtime
 
         public static Refs Build()
         {
+            AlphaLayers.ConfigureCollisionMatrix();
             RenderSettings.ambientMode = AmbientMode.Flat;
             RenderSettings.ambientLight = new Color(0.36f, 0.36f, 0.36f);
             RenderSettings.fog = false;
@@ -51,24 +52,24 @@ namespace Alpha.Runtime
             var env = new GameObject("Environment");
             env.transform.SetParent(root.transform, false);
 
-            refs.Floor = MakeBox(env.transform, "Floor", new Vector3(0f, -0.05f, 0f), new Vector3(6f, 0.1f, 6f), new Color(0.55f, 0.55f, 0.52f), 0);
-            refs.WallBack = MakeBox(env.transform, "WallBack", new Vector3(0f, 1.4f, 3.05f), new Vector3(6.2f, 2.8f, 0.1f), new Color(0.86f, 0.83f, 0.76f), 0);
-            refs.WallLeft = MakeBox(env.transform, "WallLeft", new Vector3(-3.05f, 1.4f, 0f), new Vector3(0.1f, 2.8f, 6f), new Color(0.80f, 0.78f, 0.70f), 0);
-            refs.WallRight = MakeBox(env.transform, "WallRight", new Vector3(3.05f, 1.4f, 0f), new Vector3(0.1f, 2.8f, 6f), new Color(0.80f, 0.78f, 0.70f), 0);
+            refs.Floor = MakeBox(env.transform, "Floor", new Vector3(0f, -0.05f, 0f), new Vector3(6f, 0.1f, 6f), new Color(0.55f, 0.55f, 0.52f), AlphaLayers.World);
+            refs.WallBack = MakeBox(env.transform, "WallBack", new Vector3(0f, 1.4f, 3.05f), new Vector3(6.2f, 2.8f, 0.1f), new Color(0.86f, 0.83f, 0.76f), AlphaLayers.World);
+            refs.WallLeft = MakeBox(env.transform, "WallLeft", new Vector3(-3.05f, 1.4f, 0f), new Vector3(0.1f, 2.8f, 6f), new Color(0.80f, 0.78f, 0.70f), AlphaLayers.World);
+            refs.WallRight = MakeBox(env.transform, "WallRight", new Vector3(3.05f, 1.4f, 0f), new Vector3(0.1f, 2.8f, 6f), new Color(0.80f, 0.78f, 0.70f), AlphaLayers.World);
 
             // Low table: top surface at TableTopY, stable legs on the floor.
             var table = new GameObject("LowTable");
             table.transform.SetParent(env.transform, false);
             table.transform.localPosition = new Vector3(0f, 0f, 2.0f);
             refs.Table = table;
-            MakeBox(table.transform, "Top", new Vector3(0f, 0.42f, 0f), new Vector3(1.2f, 0.06f, 0.6f), new Color(0.45f, 0.30f, 0.18f), 0);
-            MakeBox(table.transform, "LegFL", new Vector3(-0.52f, 0.2f, 0.24f), new Vector3(0.06f, 0.4f, 0.06f), new Color(0.38f, 0.25f, 0.15f), 0);
-            MakeBox(table.transform, "LegFR", new Vector3(0.52f, 0.2f, 0.24f), new Vector3(0.06f, 0.4f, 0.06f), new Color(0.38f, 0.25f, 0.15f), 0);
-            MakeBox(table.transform, "LegBL", new Vector3(-0.52f, 0.2f, -0.24f), new Vector3(0.06f, 0.4f, 0.06f), new Color(0.38f, 0.25f, 0.15f), 0);
-            MakeBox(table.transform, "LegBR", new Vector3(0.52f, 0.2f, -0.24f), new Vector3(0.06f, 0.4f, 0.06f), new Color(0.38f, 0.25f, 0.15f), 0);
+            MakeBox(table.transform, "Top", new Vector3(0f, 0.42f, 0f), new Vector3(1.2f, 0.06f, 0.6f), new Color(0.45f, 0.30f, 0.18f), AlphaLayers.World);
+            MakeBox(table.transform, "LegFL", new Vector3(-0.52f, 0.2f, 0.24f), new Vector3(0.06f, 0.4f, 0.06f), new Color(0.38f, 0.25f, 0.15f), AlphaLayers.World);
+            MakeBox(table.transform, "LegFR", new Vector3(0.52f, 0.2f, 0.24f), new Vector3(0.06f, 0.4f, 0.06f), new Color(0.38f, 0.25f, 0.15f), AlphaLayers.World);
+            MakeBox(table.transform, "LegBL", new Vector3(-0.52f, 0.2f, -0.24f), new Vector3(0.06f, 0.4f, 0.06f), new Color(0.38f, 0.25f, 0.15f), AlphaLayers.World);
+            MakeBox(table.transform, "LegBR", new Vector3(0.52f, 0.2f, -0.24f), new Vector3(0.06f, 0.4f, 0.06f), new Color(0.38f, 0.25f, 0.15f), AlphaLayers.World);
 
             // Small object on the table (same appearance in movable/fixed variants; behavior comes in Phase C).
-            refs.Object = MakeBox(env.transform, "SmallObject", new Vector3(0f, TableTopY + 0.06f, 2.0f), new Vector3(0.12f, 0.12f, 0.12f), new Color(0.85f, 0.15f, 0.10f), 0);
+            refs.Object = MakeBox(env.transform, "SmallObject", new Vector3(0f, TableTopY + 0.06f, 2.0f), new Vector3(0.12f, 0.12f, 0.12f), new Color(0.85f, 0.15f, 0.10f), AlphaLayers.Interactable);
 
             // Sun
             var lightGo = new GameObject("Sun");
@@ -85,6 +86,7 @@ namespace Alpha.Runtime
             var bodyGo = new GameObject("AgentBody");
             bodyGo.transform.SetParent(root.transform, false);
             bodyGo.transform.position = SpawnFeet;
+            bodyGo.layer = AlphaLayers.Body;
 
             var cc = bodyGo.AddComponent<CharacterController>();
             cc.height = 1.70f;
@@ -148,6 +150,7 @@ namespace Alpha.Runtime
             observerGo.transform.SetParent(root.transform, false);
             Vector3 observerFeet = new Vector3(1.7f, 0.02f, -2.4f);
             observerGo.transform.position = observerFeet;
+            observerGo.layer = AlphaLayers.Observer;
             var observerCc = observerGo.AddComponent<CharacterController>();
             observerCc.height = 1.8f;
             observerCc.radius = 0.30f;
@@ -159,6 +162,7 @@ namespace Alpha.Runtime
             var viewGo = new GameObject("ObserverView");
             viewGo.transform.SetParent(observerGo.transform, false);
             viewGo.transform.localPosition = new Vector3(0f, 1.65f, 0f);
+            viewGo.layer = AlphaLayers.Observer;
             Vector3 eyePoint = observerFeet + Vector3.up * 1.65f;
             Vector3 aimPoint = new Vector3(0f, 0.7f, 1.2f);
             Vector3 aimDir = aimPoint - eyePoint;

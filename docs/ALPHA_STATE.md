@@ -72,7 +72,7 @@ tools/build_player.sh           # macOS-Player mit eingebettetem Build-Stamp
 cd service && python3 -m unittest discover -s tests -v   # Lebensdienst-Kern (48 Tests)
 ```
 
-Ergebnisse: EditMode **50/50**, PlayMode **18/18**, Service **48/48** (nach Härtung + Erste-Person-Beobachter). Player: `out/player/Kakapo.app`
+Ergebnisse: EditMode **57/57**, PlayMode **21/21**, Service **48/48** (Stand vor Python-Block; Fundament-Block 29.12. in Arbeit). Player: `out/player/Kakapo.app`
 (Version 0.0.1, Stamp `54fd026`, dirty=false, 75 MB — nach Härtung + Erste-Person-Beobachter + HUD). Ein Starttest des
 gebauten Players (GUI) steht noch aus.
 
@@ -90,6 +90,21 @@ gebauten Players (GUI) steht noch aus.
 | P1 Checkpoint atomar/validiert, Readback-Lifecycle, Physik-Pause, Abschluss-Pose, Gate-Validierung | umgesetzt (C#) | PlayMode-Tests (`Checkpoint_SaveTwice_*`, `Checkpoint_ForeignBinding_*`, `Checkpoint_Restore_KeepsBodyYawInEyePose`, `CancelPending_*`, `BoundedBuffers_RejectRequestsWhenPipelineIsFull`, `PausedWorld_AlsoFreezesDynamicPhysics`), `AppendProgress_WithNegativePose_IsRejected` |
 | P1 Profilidentität/Journal-Commit-Punkt (Python), P2-Hygiene (Layer, Builder, CI-Exit) | offen | — |
 | HUD (Status/Build-Stamp), Erste-Person-Beobachter (Input System DefaultActions, CharacterController, Shift-Sprint) | umgesetzt | `Hud_ShowsState_StartPauseStop`, `Observer_FirstPerson_StandsWalksLooksSprints_CollidesWithWalls` |
+
+## Arbeitsblock „Fundament finalisieren" (29.12.2026) — Stand
+
+| Auftragspunkt | Stand | Beleg |
+| --- | --- | --- |
+| Stand reproduzieren (EditMode/PlayMode/Python) | umgesetzt: EditMode 57/57, PlayMode 21/21, Service 48/48 (Basis) | `tools/run_*_tests.sh` |
+| `accept`: Op dauerhaft vor Motorstart reservieren | umgesetzt (C#, Vertrag v1 + Fixtures 14/34) | `WorldJournalGateTests.Gate_PersistsAcceptReservation_BeforeExecution_AndResultAfter`, `ContractFixtureTests` |
+| Weltjournal persistent, ein Commit-Punkt (fsync), Restore | umgesetzt | `FileWorldJournal`, `WorldGate.Restore`, `WorldJournalGateTests.Gate_Restore_*`, `FileJournal_AppendLoad_*` |
+| Schreibfehler → kein falsches Erfolgsresultat, Sperre, Retry | umgesetzt | `Gate_StorageFailure_OnAccept_*`, `Gate_StorageFailure_OnComplete_*` |
+| Beobachter strikt getrennt: Layer + explizite Kollisionsmatrix, authored Layer sichtbar | umgesetzt | `Layers_ExplicitMatrix_AndMasks_*`, `AuthoredObjectOnWorldLayer_StaysVisibleInPov`, `ObserverCrossingAgentPath_DoesNotChangeExperiment`, `DynamicsManager.asset` |
+| Testskripte erkennen fehlende/übersprungene/fehlgeschlagene Pflichtprüfungen | umgesetzt | `check_test_results.py --min-total`, `run_service_tests.sh` |
+| Python: Profil-ID dauerhaft an Journal binden, Commit-Punkt/Fehlerszenarien, `accept` | in Arbeit (Subagent), danach prüfen | — |
+| Unity↔Python-Durchstich (Transport, deterministischer Testdienst, WorldLink) | offen | — |
+| Abnahmetests 1–12 (Verbindungsabbruch vor Motorstart, Prozessabsturz während Bewegung, Absturz nach Speicherung vor ACK, verlorenes ACK nach späteren Ticks, doppelte/widersprüchliche Op, falsches Profil/Revision/Sitzung, beschädigte Profil-ID/Snapshot, Schreibfehler, Pause während Bewegung/GPU, Beobachter kreuzt Weg, Neustart, 20-min-Lauf) | teilweise: Pause/Beobachter/Doppelte Op/Schreibfehler lokal belegt; Prozessabsturz-/Verbindungs-/Neustart-/20-min-Fälle offen | — |
+| Player neu bauen/starten/prüfen, Abschlussbericht | offen | — |
 
 ## Nächste Schritte
 

@@ -9,6 +9,7 @@ namespace Alpha.Contract
     {
         Observe,
         Propose,
+        Accept,
         Result,
         Progress,
         Tick,
@@ -21,6 +22,7 @@ namespace Alpha.Contract
     {
         public const string Observe = "observe";
         public const string Propose = "propose";
+        public const string Accept = "accept";
         public const string Result = "result";
         public const string Progress = "progress";
         public const string Tick = "tick";
@@ -34,6 +36,7 @@ namespace Alpha.Contract
             {
                 case MessageKind.Observe: return Observe;
                 case MessageKind.Propose: return Propose;
+                case MessageKind.Accept: return Accept;
                 case MessageKind.Result: return Result;
                 case MessageKind.Progress: return Progress;
                 case MessageKind.Tick: return Tick;
@@ -50,6 +53,7 @@ namespace Alpha.Contract
             {
                 case Observe: kind = MessageKind.Observe; return true;
                 case Propose: kind = MessageKind.Propose; return true;
+                case Accept: kind = MessageKind.Accept; return true;
                 case Result: kind = MessageKind.Result; return true;
                 case Progress: kind = MessageKind.Progress; return true;
                 case Tick: kind = MessageKind.Tick; return true;
@@ -122,7 +126,7 @@ namespace Alpha.Contract
         public WorldMessage Record;
 
         public string Type => MessageTypes.Wire(Kind);
-        public bool IsWorldEvent => Kind == MessageKind.Result || Kind == MessageKind.Progress || Kind == MessageKind.Tick;
+        public bool IsWorldEvent => Kind == MessageKind.Accept || Kind == MessageKind.Result || Kind == MessageKind.Progress || Kind == MessageKind.Tick;
 
         public WorldMessage ShallowCopy()
         {
@@ -193,7 +197,7 @@ namespace Alpha.Contract
             if (!(tVal is JsonString tStr)) return Fail(out error, ErrorCode.WrongType, "type must be a string");
             MessageKind kind;
             if (!MessageTypes.TryWire(tStr.Value, out kind)) return Fail(out error, ErrorCode.UnknownType, "unknown type '" + tStr.Value + "'");
-            if (embedded && kind != MessageKind.Result && kind != MessageKind.Progress && kind != MessageKind.Tick)
+            if (embedded && kind != MessageKind.Result && kind != MessageKind.Progress && kind != MessageKind.Tick && kind != MessageKind.Accept)
                 return Fail(out error, ErrorCode.BadValue, "embedded record must be a world event, got '" + tStr.Value + "'");
 
             var r = new Reader(o, "message");
@@ -203,6 +207,7 @@ namespace Alpha.Contract
             {
                 case MessageKind.Observe: specific = new[] { "seq", "frame", "pose_seq", "op", "sim_ms", "remaining_ms", "image" }; break;
                 case MessageKind.Propose: specific = new[] { "frame", "pose_seq", "op", "action", "base_seq" }; break;
+                case MessageKind.Accept: specific = new[] { "seq", "sim_ms", "from_ms", "op", "base_seq", "frame", "pose_seq", "action" }; break;
                 case MessageKind.Result: specific = new[] { "frame", "op", "seq", "status", "sim_ms", "sensed", "pose_seq", "base_seq", "from_ms" }; break;
                 case MessageKind.Progress: specific = new[] { "frame", "op", "seq", "sim_ms", "from_ms", "pose_seq", "sensed" }; break;
                 case MessageKind.Tick: specific = new[] { "seq", "sim_ms", "from_ms" }; break;
@@ -238,6 +243,18 @@ namespace Alpha.Contract
                     m.Op = r.ReqId("op");
                     m.Action = ParseAction(r, "action");
                     m.BaseSeq = r.ReqInt("base_seq", 0, ContractLimits.MaxSafeInteger);
+                    break;
+                case MessageKind.Accept:
+                    m.Seq = r.ReqInt("seq", 0, ContractLimits.MaxSafeInteger);
+                    m.SimMs = r.ReqInt("sim_ms", 0, ContractLimits.MaxSafeInteger);
+                    m.FromMs = r.ReqInt("from_ms", 0, ContractLimits.MaxSafeInteger);
+                    m.Op = r.ReqId("op");
+                    m.BaseSeq = r.ReqInt("base_seq", 0, ContractLimits.MaxSafeInteger);
+                    m.Frame = r.ReqId("frame");
+                    m.PoseSeq = r.ReqInt("pose_seq", 0, ContractLimits.MaxSafeInteger);
+                    m.Action = ParseAction(r, "action");
+                    if (r.Error == null && m.FromMs > m.SimMs) r.BadValue("from_ms must not exceed sim_ms");
+                    if (r.Error == null && m.BaseSeq >= m.Seq) r.BadValue("base_seq must be lower than seq");
                     break;
                 case MessageKind.Result:
                     m.Frame = r.ReqId("frame");
@@ -563,6 +580,17 @@ namespace Alpha.Contract
                     Field(sb, "op", JsonOut.Str(m.Op)).Append(',');
                     sb.Append("\"action\":").Append(ActionJson(m.Action)).Append(',');
                     Field(sb, "base_seq", JsonOut.Int(m.BaseSeq));
+                    break;
+                case MessageKind.Accept:
+                    sb.Append(',');
+                    Field(sb, "seq", JsonOut.Int(m.Seq)).Append(',');
+                    Field(sb, "sim_ms", JsonOut.Int(m.SimMs)).Append(',');
+                    Field(sb, "from_ms", JsonOut.Int(m.FromMs)).Append(',');
+                    Field(sb, "op", JsonOut.Str(m.Op)).Append(',');
+                    Field(sb, "base_seq", JsonOut.Int(m.BaseSeq)).Append(',');
+                    Field(sb, "frame", JsonOut.Str(m.Frame)).Append(',');
+                    Field(sb, "pose_seq", JsonOut.Int(m.PoseSeq)).Append(',');
+                    sb.Append("\"action\":").Append(ActionJson(m.Action));
                     break;
                 case MessageKind.Result:
                     sb.Append(',');

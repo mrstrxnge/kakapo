@@ -314,28 +314,28 @@ namespace Alpha.Tests.EditMode
             WorldMessage result;
             ContractError err;
             Assert.IsTrue(f.Gate.CompleteOperation("applied", None(), 200, 1, out result, out err), err.ToString());
-            f.Tick(400); // seq 2; pending result stays seq 1
+            f.Tick(400); // seq 3; pending result stays seq 2
 
             Assert.IsTrue(f.Gate.Disconnect(out err), err.ToString());
-            var outcome = f.Connect(processed: 2, sim: 400);
+            var outcome = f.Connect(processed: 3, sim: 400);
             Assert.AreEqual(1, outcome.Replays.Count, "lost ACK must be replayed for comparison even when service processed later ticks");
             Assert.AreEqual(MessageKind.Replay, outcome.Replays[0].Kind);
             Assert.AreEqual(MessageKind.Result, outcome.Replays[0].Record.Kind);
-            Assert.AreEqual(1, outcome.Replays[0].Record.Seq);
+            Assert.AreEqual(2, outcome.Replays[0].Record.Seq);
             f.ReconcileDone();
             Assert.AreEqual(GateState.AwaitingAck, f.Gate.State);
 
             List<WorldMessage> replays;
-            Assert.IsTrue(f.Gate.HandleReconcile(Reconcile(f, 2), out replays, out err), err.ToString());
+            Assert.IsTrue(f.Gate.HandleReconcile(Reconcile(f, 3), out replays, out err), err.ToString());
             Assert.AreEqual(1, replays.Count);
-            Assert.AreEqual(1, replays[0].Record.Seq);
+            Assert.AreEqual(2, replays[0].Record.Seq);
             Assert.AreEqual(MessageKind.Result, replays[0].Record.Kind);
 
             Assert.IsTrue(f.Gate.ReceiveAck(Wire(f.Ack(result)), out err), err.ToString());
             Assert.AreEqual(GateState.Ready, f.Gate.State);
 
             // After the ack there is nothing to repeat.
-            Assert.IsTrue(f.Gate.HandleReconcile(Reconcile(f, 2), out replays, out err), err.ToString());
+            Assert.IsTrue(f.Gate.HandleReconcile(Reconcile(f, 3), out replays, out err), err.ToString());
             Assert.AreEqual(0, replays.Count);
         }
 
@@ -354,14 +354,18 @@ namespace Alpha.Tests.EditMode
 
             List<WorldMessage> replays;
             Assert.IsTrue(f.Gate.HandleReconcile(Reconcile(f, 0), out replays, out err), err.ToString());
-            Assert.AreEqual(2, replays.Count);
+            Assert.AreEqual(3, replays.Count);
             Assert.AreEqual(1, replays[0].Record.Seq);
+            Assert.AreEqual(MessageKind.Accept, replays[0].Record.Kind);
             Assert.AreEqual(2, replays[1].Record.Seq);
+            Assert.AreEqual(MessageKind.Result, replays[1].Record.Kind);
+            Assert.AreEqual(3, replays[2].Record.Seq);
+            Assert.AreEqual(MessageKind.Tick, replays[2].Record.Kind);
 
-            Assert.IsTrue(f.Gate.HandleReconcile(Reconcile(f, 1), out replays, out err), err.ToString());
+            Assert.IsTrue(f.Gate.HandleReconcile(Reconcile(f, 2), out replays, out err), err.ToString());
             Assert.AreEqual(2, replays.Count);
-            Assert.AreEqual(2, replays[0].Record.Seq, "missing records come first");
-            Assert.AreEqual(1, replays[1].Record.Seq, "open result is appended for comparison");
+            Assert.AreEqual(3, replays[0].Record.Seq, "missing records come first");
+            Assert.AreEqual(2, replays[1].Record.Seq, "open result is appended for comparison");
             Assert.AreEqual(MessageKind.Result, replays[1].Record.Kind);
         }
 
@@ -392,12 +396,12 @@ namespace Alpha.Tests.EditMode
             Assert.IsTrue(f.Gate.CompleteOperation("applied", None(), 200, 1, out result, out err), err.ToString());
             result.Seq = 42;
             result.Status = "tampered";
-            Assert.AreEqual(1, f.Gate.PendingResult.Seq);
+            Assert.AreEqual(2, f.Gate.PendingResult.Seq);
             Assert.AreEqual("applied", f.Gate.PendingResult.Status);
             f.Gate.PendingResult.Seq = 7;
-            Assert.AreEqual(1, f.Gate.PendingResult.Seq);
-            Assert.AreEqual(1, f.Gate.Journal[1].Seq);
-            Assert.AreEqual("applied", f.Gate.Journal[1].Status);
+            Assert.AreEqual(2, f.Gate.PendingResult.Seq);
+            Assert.AreEqual(2, f.Gate.Journal[2].Seq);
+            Assert.AreEqual("applied", f.Gate.Journal[2].Status);
         }
 
         [Test]
@@ -412,7 +416,7 @@ namespace Alpha.Tests.EditMode
             ContractError err;
             Assert.IsFalse(f.Gate.AppendProgress(new CaptureSnapshot { Frame = "f1", PoseSeq = -1, Seq = 0, SimMs = 0 }, None(), 20, out msg, out err));
             Assert.AreEqual(ErrorCode.BadValue, err.Code);
-            Assert.AreEqual(0, f.Gate.LastSeq);
+            Assert.AreEqual(1, f.Gate.LastSeq);
             Assert.AreEqual(GateState.Executing, f.Gate.State);
         }
 
