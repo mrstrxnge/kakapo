@@ -72,9 +72,22 @@ tools/build_player.sh           # macOS-Player mit eingebettetem Build-Stamp
 cd service && python3 -m unittest discover -s tests -v   # Lebensdienst-Kern (35 Tests)
 ```
 
-Ergebnisse: EditMode **40/40**, PlayMode **11/11**, Service **35/35**. Player: `out/player/Kakapo.app`
-(71 MB, Version 0.0.1, Stamp `797643a`, dirty=false). Ein Starttest des gebauten Players
+Ergebnisse: EditMode **50/50**, PlayMode **16/16** (nach Härtung; Service siehe unten). Player: `out/player/Kakapo.app`
+(71 MB, Version 0.0.1, Stamp `797643a`, dirty=false — vor der Härtung gebaut). Ein Starttest des gebauten Players
 (GUI) steht noch aus.
+
+## Härtung nach unabhängiger Fundament-Abnahme (28.12.2026)
+
+| Review-Punkt | Stand | Beleg |
+| --- | --- | --- |
+| P0-1 zentrale Gate-Sperre | umgesetzt | `HardeningGateTests.P0_1_*` |
+| P0-2 unfertiger Auftrag nach Pause/Disconnect | umgesetzt (Confirm verweigert bis Finalisierung; ServicePaused beachtet) | `HardeningGateTests.P0_2_*` |
+| P0-5 ACK/Replay nur Endergebnisse, Lost-ACK-Replay | umgesetzt (C#); Python in Arbeit | `HardeningGateTests.P0_5_*` |
+| P0-6 defensive Kopien | umgesetzt (C#); Python in Arbeit | `HardeningGateTests.P0_6_*`, Service-Tests |
+| P0-3/P0-4 Python-Schreiber/op-Ende/Start-Tick | Python in Arbeit (Subagent) | Service-Tests |
+| P0-7 gemeinsamer Unity↔Python-Durchstich (H3) | offen | — |
+| P1 Checkpoint atomar/validiert, Readback-Lifecycle, Physik-Pause, Abschluss-Pose, Gate-Validierung | umgesetzt (C#) | PlayMode-Tests (`Checkpoint_SaveTwice_*`, `Checkpoint_ForeignBinding_*`, `Checkpoint_Restore_KeepsBodyYawInEyePose`, `CancelPending_*`, `BoundedBuffers_RejectRequestsWhenPipelineIsFull`, `PausedWorld_AlsoFreezesDynamicPhysics`), `AppendProgress_WithNegativePose_IsRejected` |
+| P1 Profilidentität/Journal-Commit-Punkt (Python), P2-Hygiene (Layer, Builder, CI-Exit, HUD) | offen | — |
 
 ## Nächste Schritte
 

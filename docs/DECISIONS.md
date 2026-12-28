@@ -159,6 +159,53 @@ Gemeinsame Bindung: `v=1`, `type`, `session`, `world`, `revision`, `line`, `gene
   andere Korruption oder kaputter Snapshot → letzter intakter Stand + Sperre, nie stiller Reset.
 - Offen: Transport/Handshake zum Gate, Verdichtung, Selbstbezeichnung (T22), Modelladapter.
 
+## Härtung nach unabhängiger Fundament-Abnahme (28.12.2026)
+
+- **Eine Gate-Sperre** (`_lockCode` ∈ {None, ProtocolConflict, ReconcileConflict}; `GateState.Locked`):
+  bei Protokollkonflikt (gleiche op, anderer Inhalt) oder Abgleichkonflikt (`after_seq` voraus) sind
+  Aufnahmefenster, Vorschläge, Zeitfortschritt und Fortschrittsmeldungen gesperrt. Zulässig bleiben
+  nur: laufenden angenommenen Auftrag abschließen (`CompleteOperation`), Ergebnis quittieren,
+  Pause/Stop, Disconnect und ein frischer Handshake (Connect → Confirm). Ein neuer Handshake mit
+  konsistenten Fakten hebt die Sperre auf; solange sie besteht, verweigert `ConfirmReconciled`.
+- **Unfertiger Auftrag wird nie wieder ausgeführt**: `ConfirmReconciled` liefert `InvalidState`,
+  solange ein angenommener Auftrag ohne Endergebnis existiert (nach Pause/Resume oder
+  Disconnect/Connect). Die Welt muss ihn zuerst mit `CompleteOperation` (Status `aborted`,
+  tatsächlicher Fortschritt, Ursprungs-Generation) abschließen; erst danach folgt
+  `ConfirmReconciled` → `AwaitingAck`. `CompleteOperation` ist dafür in
+  `Executing/Paused/Stopped/Reconciling/Locked` erlaubt.
+- **ServicePaused** aus dem Handshake wird nicht ignoriert: nach `ConfirmReconciled` ist der Zustand
+  `Paused` (kein neues Fenster), bis `Resume` + Reconciling + Confirm ihn freigeben.
+- **Start-Tick-Invariante**: je Linie ist das erste gesicherte Ereignis `tick` mit `seq 0`,
+  `from_ms 0`, `sim_ms 0` (Gate lehnt andere erste Ticks mit `BadValue` ab; das Python-Journal ebenso).
+- **ACK nur für Endergebnisse**: `ack` quittiert ausschließlich ein `result`; `tick`/`progress` sind
+  bestätigte Fakten ohne Quittung. `reconcile(after_seq)` liefert alle Folgen `seq > after_seq` in
+  Reihenfolge und hängt ein noch nicht quittiertes `result` (auch mit `seq ≤ after_seq`) zur
+  Gegenprüfung hinten an; `Connect` liefert in `outcome.Replays` ebenso das offene Ergebnis, wenn der
+  Dienst spätere Ticks schon verarbeitet hat (verlorenes ACK).
+- **Defensive Kopien**: `WorldGate.Journal`/`PendingResult` liefern tiefe Klone (`WorldMessage.Clone()`
+  inkl. `ImageInfo`, `ActionSpec`, `Sensed`, `Record`); das Gate speichert Klone. Mutationen am
+  Aufrufer-Objekt (z. B. `proposal.Action` nach Annahme) ändern den Gate-Zustand nicht.
+- **Ausgehende Validierung**: jede vom Gate erzeugte Nachricht (observe, tick, progress, result,
+  replay) wird vor dem Hinausgeben durch den eigenen Parser geprüft (`ValidateGenerated`); ungültige
+  Erzeugung wird abgelehnt statt gesendet. `AppendProgress` verlangt `pose_seq ≥ 0`.
+- **Checkpoint**: eindeutiger Temp-Dateiname (GUID), `Flush(true)`, atomarer Ersatz (`File.Replace`
+  mit `.bak`; Fallback Kopie + Umbenennen). `LoadCheckpoint` prüft Bindung (`world`/`line`), `seq ≥ 0`,
+  `pose_seq > 0`, Sim-Raster, keinen laufenden Auftrag und Boden unter den Füßen (Raycast, CC kurz
+  aus); die Augenpose wird aus dem tatsächlich wiederhergestellten Rig gemessen (Body-Yaw dreht den
+  Vorwärtsversatz des Auges mit). `PoseCheckpoint` begrenzt Float-Werte auf |x| ≤ 1e6.
+- **Physik/Pause**: `Physics.simulationMode = Script`; `WorldController.StepOnce` ruft
+  `Physics.Simulate(0.02 s)` je festem Schritt — die Pause stoppt damit auch dynamische Rigidbodies.
+  `OnDestroy` stellt `SimulationMode.FixedUpdate` wieder her. Fallschutz: Füße unter −2 m → `Pause`,
+  `FallDetected = true`.
+- **Abschluss-Pose**: `BodyController.AfterMeasure(PoseSample)` aktualisiert das Ergebnis eines im
+  Schritt beendeten Auftrags auf die nach der Physik gemessene Pose. `TryStart` verlangt einen
+  CharacterController; der direkte Transform-Fallback ohne Collider ist entfernt.
+- **Readback-Lifecycle** (`EyeSensor`): harte Obergrenze für gleichzeitig laufende Async-Readbacks
+  (`MaxPending` = 2) — weitere Anfragen werden abgelehnt (`RejectedBacklog++`) statt anzustauen;
+  `CancelPending()` (Pause/Stop/Disable) entwertet laufende Aufnahmen, die im Callback als
+  `DroppedPending` verworfen werden (nie veröffentlicht); die RT wird erst im Callback freigegeben;
+  `FailedReadbacks` zählt genau einmal je Fehler; `OnDestroy` gibt verbliebene RTs frei.
+
 ## Bewusst offen (nicht in A/B)
 
 - Gegenstand: beweglich/fest, Tragen, Ablage, `interagieren` → Phase C (inkl. Prefab-Assets
