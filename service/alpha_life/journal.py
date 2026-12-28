@@ -9,7 +9,16 @@ Durability: an append-only journal.jsonl (one canonical JSON record per line,
 fsync'd before it counts as applied) plus an atomic snapshot at
 snapshot/profile.json (temp file + fsync + os.replace); the previous intact
 snapshot is kept as snapshot/profile.json.bak. A single writer per profile is
-enforced with fcntl.flock(LOCK_EX|LOCK_NB) on writer.lock.
+enforced with fcntl.flock(LOCK_EX|LOCK_NB) on writer.lock plus an in-process
+ownership registry keyed by the resolved profile root.
+
+Hardening rules: stored records are immutable canonical JSON text and every
+read returns a fresh parsed object; mutating calls are serialized with a
+per-instance reentrant lock and checked against active ownership; close() is
+terminal. The first record of a line must be a tick with seq 0, from_ms 0 and
+sim_ms 0; an op may have at most one result and no progress after it; only
+results open deliveries that wait for an ack; reconcile replays unacked results
+at or before after_seq.
 """
 
 from __future__ import annotations
@@ -18,6 +27,8 @@ import fcntl
 import json
 import os
 import secrets
+import threading
+import weakref
 from pathlib import Path
 
 from .contract import (
@@ -41,6 +52,12 @@ DUPLICATE = "duplicate"
 CLOSED = "closed"
 ALREADY_CLOSED = "already_closed"
 
+# In-process writer ownership, keyed by resolved profile root. flock() alone is
+# not guaranteed to refuse a second writer in the same process, so this registry
+# is authoritative for same-process exclusion.
+_WRITERS_GUARD = threading.Lock()
+_WRITERS: "weakref.WeakValueDictionary[Path, LifeJournal]" = weakref.WeakValueDictionary()
+
 
 class JournalError(Exception):
     """A journal rule was violated or the journal could not be read or written."""
@@ -52,6 +69,10 @@ class JournalError(Exception):
 
 class JournalLockedError(JournalError):
     """The journal is locked after an inconsistency or corrupt state; writes stay refused."""
+
+
+class JournalClosedError(JournalLockedError):
+    """The writer was closed; a closed writer is terminal and accepts no further writes."""
 
 
 class WriterLockError(JournalError):
@@ -90,42 +111,76 @@ class LifeJournal:
     def _new_instance(cls, root: Path) -> "LifeJournal":
         inst = cls.__new__(cls)
         inst._root = root
+        inst._root_key = root.resolve()
+        inst._rlock = threading.RLock()
+        inst._closed = False
         inst._lock_fd = None
         inst._lock_path = root / LOCK_FILE
         inst._profile_key = None
         inst._locked = False
         inst._lock_reason = None
         inst._binding = None
+        # Stored facts are canonical JSON strings, never caller-owned objects.
         inst._records = []
         inst._sim_ms = 0
         inst._elapsed_ms = 0
         inst._pending_acks = []
+        inst._ops = {}
         return inst
 
     def _acquire_writer_lock(self) -> None:
         self._root.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self._lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            os.close(fd)
-            raise WriterLockError(
-                f"profile {self._root} is locked: another writer already holds {self._lock_path}"
-            ) from None
-        self._lock_fd = fd
+        with _WRITERS_GUARD:
+            existing = _WRITERS.get(self._root_key)
+            if existing is not None and existing is not self:
+                raise WriterLockError(
+                    f"profile {self._root} is locked: another writer already holds it "
+                    "in this process"
+                )
+            fd = os.open(self._lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(fd)
+                raise WriterLockError(
+                    f"profile {self._root} is locked: another writer already holds {self._lock_path}"
+                ) from None
+            self._lock_fd = fd
+            _WRITERS[self._root_key] = self
+
+    def _require_active(self) -> None:
+        """Refuse writes once this instance is closed or is no longer the owner."""
+        if self._closed:
+            raise JournalClosedError(f"journal writer for {self._root} is closed")
+        with _WRITERS_GUARD:
+            if _WRITERS.get(self._root_key) is not self:
+                raise JournalLockedError(
+                    f"journal writer for {self._root} is no longer the active owner"
+                )
 
     def close(self) -> None:
-        fd = self._lock_fd
-        self._lock_fd = None
-        if fd is not None:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-            except OSError:
-                pass
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+        """Terminally close this writer: release ownership and accept no further writes."""
+        rlock = getattr(self, "_rlock", None)
+        if rlock is None:
+            return
+        with rlock:
+            if self._closed:
+                return
+            self._closed = True
+            with _WRITERS_GUARD:
+                if _WRITERS.get(self._root_key) is self:
+                    del _WRITERS[self._root_key]
+            fd = self._lock_fd
+            self._lock_fd = None
+            if fd is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
     def __enter__(self) -> "LifeJournal":
         return self
@@ -221,7 +276,10 @@ class LifeJournal:
     def record_at(self, seq: int) -> Message | None:
         if type(seq) is not int or seq < 0 or seq >= len(self._records):
             return None
-        return self._records[seq]
+        return parse_message(self._records[seq])
+
+    def _stored_kind(self, seq: int) -> str:
+        return parse_message(self._records[seq]).kind
 
     # --- construction: fresh profile, load ---
 
@@ -301,6 +359,7 @@ class LifeJournal:
         self._sim_ms = 0
         self._elapsed_ms = 0
         self._pending_acks = []
+        self._ops = {}
         hist, corruption = self._replay_journal()
         processed = len(self._records)
 
@@ -325,8 +384,14 @@ class LifeJournal:
 
         self._profile_key = chosen["profile_key"]
         snap_records = chosen["records"]
-        base_pending = [seq for seq in chosen["pending_acks"] if seq < snap_records]
-        caught_up = list(range(snap_records, processed)) if snap_records < processed else []
+        base_pending = [
+            seq for seq in chosen["pending_acks"]
+            if seq < snap_records and self._stored_kind(seq) == "result"
+        ]
+        caught_up = [
+            seq for seq in range(snap_records, processed)
+            if self._stored_kind(seq) == "result"
+        ]
         self._pending_acks = sorted(set(base_pending) | set(caught_up))
 
         anomalies = []
@@ -400,7 +465,7 @@ class LifeJournal:
             except JournalError as exc:
                 corruption = f"journal line {idx + 1} is inconsistent: {exc}"
                 break
-            self._commit(record, track_delivery=False)
+            self._commit(record, canonical_record(record), track_delivery=False)
             hist.append((self._sim_ms, self._elapsed_ms,
                          dict(self._binding) if self._binding is not None else None))
         if tail:
@@ -426,6 +491,18 @@ class LifeJournal:
                 f"gap: expected seq {len(self._records)}, got {record.seq}",
                 code=ErrorCode.BadValue,
             )
+        if not self._records and (
+            record.kind != "tick"
+            or record.seq != 0
+            or record.from_ms != 0
+            or record.sim_ms != 0
+        ):
+            raise JournalError(
+                "start tick required: the first record of a line must be a tick "
+                f"with seq 0, from_ms 0 and sim_ms 0; got {record.kind} seq {record.seq} "
+                f"from_ms {record.from_ms} sim_ms {record.sim_ms}",
+                code=ErrorCode.BadValue,
+            )
         if record.from_ms != self._sim_ms:
             raise JournalError(
                 f"time break: expected from_ms {self._sim_ms}, got {record.from_ms}",
@@ -436,18 +513,34 @@ class LifeJournal:
                 f"time break: sim_ms {record.sim_ms} precedes {self._sim_ms}",
                 code=ErrorCode.BadValue,
             )
+        if record.kind == "progress" and self._ops.get(record.op) == "done":
+            raise JournalError(
+                f"progress for op '{record.op}' after its result was already recorded",
+                code=ErrorCode.ProtocolConflict,
+            )
+        if record.kind == "result" and self._ops.get(record.op) == "done":
+            raise JournalError(
+                f"second result for op '{record.op}': a result is the single end result of an op",
+                code=ErrorCode.ProtocolConflict,
+            )
 
-    def _commit(self, record: Message, track_delivery: bool = True) -> None:
+    def _commit(self, record: Message, text: str, track_delivery: bool = True) -> None:
         if self._binding is None:
             self._binding = {
                 "world": record.world,
                 "revision": record.revision,
                 "line": record.line,
             }
-        self._records.append(record)
+        self._records.append(text)
         self._elapsed_ms += record.sim_ms - record.from_ms
         self._sim_ms = record.sim_ms
-        if track_delivery:
+        if record.kind == "progress":
+            self._ops.setdefault(record.op, "open")
+        elif record.kind == "result":
+            self._ops[record.op] = "done"
+        if track_delivery and record.kind == "result":
+            # Only an end result opens a delivery; ticks and progress never wait
+            # for an acknowledgement.
             self._pending_acks.append(record.seq)
 
     def _capture(self):
@@ -457,15 +550,17 @@ class LifeJournal:
             self._elapsed_ms,
             list(self._pending_acks),
             dict(self._binding) if self._binding is not None else None,
+            dict(self._ops),
         )
 
     def _restore(self, saved) -> None:
-        count, sim_ms, elapsed_ms, pending, binding = saved
+        count, sim_ms, elapsed_ms, pending, binding, ops = saved
         del self._records[count:]
         self._sim_ms = sim_ms
         self._elapsed_ms = elapsed_ms
         self._pending_acks = pending
         self._binding = binding
+        self._ops = ops
 
     def _lock_and_raise(self, message: str, code: str | None = None):
         self._locked = True
@@ -486,12 +581,17 @@ class LifeJournal:
         all). A conflict, gap, time break or foreign binding raises JournalError
         and locks the journal. Time adds exactly (sim_ms - from_ms), once.
         """
+        with self._rlock:
+            self._require_active()
+            return self._apply_world_event_locked(record)
+
+    def _apply_world_event_locked(self, record):
         if self._locked:
             raise JournalLockedError(f"journal is locked: {self._lock_reason}")
-        msg = _coerce_record(record)
+        msg, text = _coerce_record(record)
         count = len(self._records)
         if msg.seq < count:
-            if canonical_record(self._records[msg.seq]) == canonical_record(msg):
+            if self._records[msg.seq] == text:
                 return DUPLICATE
             self._lock_and_raise(
                 f"conflicting content for seq {msg.seq}: a different record is already stored",
@@ -508,8 +608,8 @@ class LifeJournal:
 
         saved = self._capture()
         try:
-            self._append_journal(canonical_record(msg) + "\n")
-            self._commit(msg)
+            self._append_journal(text + "\n")
+            self._commit(msg, text)
             self._write_snapshot()
         except OSError as exc:
             self._restore(saved)
@@ -523,10 +623,19 @@ class LifeJournal:
         return APPLIED
 
     def ack_for(self, seq: int) -> dict:
-        """Binding an acknowledgement for `seq` has to carry: world, revision, line, seq, op."""
+        """Binding an acknowledgement for the result record `seq` has to carry.
+
+        Only `result` records are delivery receipts that need an acknowledgement;
+        ticks and progress have no delivery and are rejected with BadValue.
+        """
         if type(seq) is not int or seq < 0 or seq >= len(self._records):
             raise JournalError(f"no record with seq {seq!r}", code=ErrorCode.BadValue)
-        record = self._records[seq]
+        record = parse_message(self._records[seq])
+        if record.kind != "result":
+            raise JournalError(
+                f"record seq {seq} is a {record.kind}, not a result; only results wait for an ack",
+                code=ErrorCode.BadValue,
+            )
         binding = self._binding
         return {
             "world": binding["world"],
@@ -537,13 +646,18 @@ class LifeJournal:
         }
 
     def apply_ack(self, message):
-        """Close the open delivery for an acknowledged record.
+        """Close the open result delivery for an acknowledged result.
 
         An acknowledgement only closes delivery: it adds no time, creates no
         record and does not unlock anything. Session and generation may differ
         from the original delivery (ack after reconnect); world, revision, line,
         seq and op must match. Re-acknowledging a closed delivery is a no-op.
         """
+        with self._rlock:
+            self._require_active()
+            return self._apply_ack_locked(message)
+
+    def _apply_ack_locked(self, message):
         if self._locked:
             raise JournalLockedError(f"journal is locked: {self._lock_reason}")
         msg = _coerce_ack(message)
@@ -577,11 +691,17 @@ class LifeJournal:
     def reconcile(self, after_seq: int):
         """Return the records missing after `after_seq`, in sequence order.
 
-        If `after_seq` equals the last processed seq and that record's delivery
-        is still open (unacknowledged), the record is returned once more for
-        comparison. `after_seq` ahead of the journal raises JournalError and
-        locks the journal.
+        Independently of `after_seq`, every unacknowledged result whose seq is
+        at or before `after_seq` is appended again at the end (in seq order) so
+        a lost ack can be detected and repeated even after later ticks were
+        stored. `after_seq` ahead of the journal raises JournalError and locks
+        the journal.
         """
+        with self._rlock:
+            self._require_active()
+            return self._reconcile_locked(after_seq)
+
+    def _reconcile_locked(self, after_seq: int):
         if self._locked:
             raise JournalLockedError(f"journal is locked: {self._lock_reason}")
         if type(after_seq) is not int or after_seq < 0:
@@ -592,9 +712,13 @@ class LifeJournal:
                 f"reconcile after_seq {after_seq} is ahead of the journal (last seq {last})",
                 ErrorCode.ReconcileConflict,
             )
-        missing = [self._records[seq] for seq in range(after_seq + 1, len(self._records))]
-        if after_seq == last and last in self._pending_acks:
-            missing.append(self._records[last])
+        missing = [
+            parse_message(self._records[seq])
+            for seq in range(after_seq + 1, len(self._records))
+        ]
+        for seq in self._pending_acks:
+            if seq <= after_seq:
+                missing.append(parse_message(self._records[seq]))
         return missing
 
     # --- persistence ---
@@ -614,6 +738,7 @@ class LifeJournal:
 
     def _write_snapshot(self, rotate: bool = True) -> None:
         """Atomically replace snapshot/profile.json (temp + fsync + os.replace)."""
+        self._require_active()
         snap_dir = self.snapshot_path.parent
         snap_dir.mkdir(parents=True, exist_ok=True)
         path = self.snapshot_path
@@ -635,6 +760,7 @@ class LifeJournal:
         _fsync_dir(snap_dir)
 
     def _append_journal(self, line: str) -> None:
+        self._require_active()
         data = line.encode("utf-8")
         fd = os.open(self.journal_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:
@@ -713,7 +839,7 @@ def _snapshot_matches(snap: dict, hist) -> bool:
     return all(seq < records for seq in snap["pending_acks"])
 
 
-def _coerce_record(record) -> Message:
+def _coerce_record(record) -> tuple[Message, str]:
     if isinstance(record, Message):
         msg = record
     elif isinstance(record, str):
@@ -732,7 +858,19 @@ def _coerce_record(record) -> Message:
             f"record type '{msg.kind}' is not a world event (result | progress | tick)",
             code=ErrorCode.BadValue,
         )
-    return msg
+    try:
+        text = canonical_record(msg)
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise JournalError(
+            f"record is not a valid contract message: {exc}", code=ErrorCode.WrongType
+        ) from None
+    try:
+        stored = parse_message(text)
+    except ContractError as exc:
+        raise JournalError(
+            f"record is not a valid contract message: {exc}", code=exc.code
+        ) from None
+    return stored, text
 
 
 def _coerce_ack(message) -> Message:

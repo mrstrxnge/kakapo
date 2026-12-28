@@ -10,7 +10,7 @@ Entscheidungen und Vertragsdetails: `docs/DECISIONS.md`.
 | A · Vertrag und Projekt | **Kern umgesetzt** — Unity 6000.7.1f1 fixiert, Built-in-RP, Testdomäne, reproduzierbarer Build, Vertrag v1 mit striktem JSON, Fixtures, Gate-Zustandsmaschine, virtuelle Uhr, Negativfälle | 40 EditMode-Tests grün; `docs/contract/`; `tools/build_player.sh` |
 | B · Bewegung und Bilder | **umgesetzt** — Raum, validierter Spawn, Körper (CharacterController), Augenbild (AsyncGPUReadback + PNG), Beobachterkamera, Start/Pause/Stop, temporärer Pose-Checkpoint, einfache Wegdiagnose (F3) | 11 PlayMode-Tests grün (echte Physik, echtes Metal-Rendering) |
 | C · Reale Folge | offen — beweglicher/fester Gegenstand, Tragvolumen, Ablage, `interagieren` | — |
-| D · Lebensdienst und Persistenz | **teilweise** — Python-Kern unter `service/alpha_life` (Vertrag v1 gegen gemeinsame Fixtures, `LifeJournal`: Zeitkonto, Reconcile, atomare Ablage, Einzelschreiber, Sperre bei Konflikt); **Gate noch nicht an die Szene verdrahtet**, kein Transport, keine echte Weltjournal-Persistenz | 35 Service-Tests grün |
+| D · Lebensdienst und Persistenz | **teilweise** — Python-Kern unter `service/alpha_life` gehärtet (Vertrag v1 gegen gemeinsame Fixtures, `LifeJournal`: Zeitkonto, Reconcile, atomare Ablage, Einzelschreiber inkl. In-Prozess-Registry, geschlossener Schreiber ist terminal, ein Endergebnis je op, Start-Tick-Invariante, unveränderliche Ablage, ACK nur für Endergebnisse); **Gate noch nicht an die Szene verdrahtet**, kein Transport, keine echte Weltjournal-Persistenz | 48 Service-Tests grün |
 | E · Freie Modellentscheidung | offen — Modelladapter, echtes Vision-Modell, Chat, Kontextbudget | — |
 | F · Alpha-Abnahme | offen — Player-Test, Kontrollvarianten, Messbericht, Freigabe | Player baut (71 MB, Stamp `797643a`, dirty=false) |
 
@@ -38,7 +38,7 @@ bytegleiche PNGs; begrenzter Bildpuffer verwirft veraltete Anfragen.
 
 | ID | Beleg heute |
 | --- | --- |
-| T01 | teilweise: Einzelschreiber-Sperre im Python-Dienst (flock); doppelte Öffnung in Unity offen (D) |
+| T01 | teilweise: Einzelschreiber-Sperre im Python-Dienst (flock + In-Prozess-Registry, geschlossener Schreiber terminal); doppelte Öffnung in Unity offen (D) |
 | T02 | teilweise: Pose/Bild gleiche Aufnahme nach Drehung; Gefälle, negative Koordinaten, Kamera während Bewegung offen |
 | T03 | teilweise: Debug-Marker/Observer-Diagnose nicht im POV, Beobachterblick ohne Wirkung; HUD/Chat offen (E) |
 | T04 | teilweise: dünne Wand blockiert, gemessene Teilstrecke, Folgeauftrag; versetzter Collider/Teilpfad offen |
@@ -69,10 +69,10 @@ tools/run_editmode_tests.sh     # Vertrag, Fixtures, Gate (headless)
 tools/run_playmode_tests.sh     # Raum/Physik/Rendering (Editor, Metal)
 tools/build_scene.sh            # Szene aus SmallRoom-Factory neu erzeugen
 tools/build_player.sh           # macOS-Player mit eingebettetem Build-Stamp
-cd service && python3 -m unittest discover -s tests -v   # Lebensdienst-Kern (35 Tests)
+cd service && python3 -m unittest discover -s tests -v   # Lebensdienst-Kern (48 Tests)
 ```
 
-Ergebnisse: EditMode **50/50**, PlayMode **16/16** (nach Härtung; Service siehe unten). Player: `out/player/Kakapo.app`
+Ergebnisse: EditMode **50/50**, PlayMode **16/16**, Service **48/48** (nach Härtung). Player: `out/player/Kakapo.app`
 (71 MB, Version 0.0.1, Stamp `797643a`, dirty=false — vor der Härtung gebaut). Ein Starttest des gebauten Players
 (GUI) steht noch aus.
 
@@ -82,9 +82,10 @@ Ergebnisse: EditMode **50/50**, PlayMode **16/16** (nach Härtung; Service siehe
 | --- | --- | --- |
 | P0-1 zentrale Gate-Sperre | umgesetzt | `HardeningGateTests.P0_1_*` |
 | P0-2 unfertiger Auftrag nach Pause/Disconnect | umgesetzt (Confirm verweigert bis Finalisierung; ServicePaused beachtet) | `HardeningGateTests.P0_2_*` |
-| P0-5 ACK/Replay nur Endergebnisse, Lost-ACK-Replay | umgesetzt (C#); Python in Arbeit | `HardeningGateTests.P0_5_*` |
-| P0-6 defensive Kopien | umgesetzt (C#); Python in Arbeit | `HardeningGateTests.P0_6_*`, Service-Tests |
-| P0-3/P0-4 Python-Schreiber/op-Ende/Start-Tick | Python in Arbeit (Subagent) | Service-Tests |
+| P0-3 geschlossener Python-Schreiber terminal, In-Prozess-Registry, Serialisierung | umgesetzt | Service `test_closed_writer_is_terminal_and_writes_nothing`, `test_context_manager_exit_is_terminal_and_reopen_works`, `test_second_in_process_writer_raises`, `test_two_process_writer_lock`, `test_concurrent_applies_are_serialized` |
+| P0-4 ein Endergebnis je op, Start-Tick-Invariante | umgesetzt (Gate + Python) | Service `test_first_record_must_be_zero_tick`, `test_progress_after_result_and_second_result_lock`; Gate `StartTick_FirstEventMustBeTickAtSimZero` |
+| P0-5 ACK/Replay nur Endergebnisse, Lost-ACK-Replay | umgesetzt (C# + Python) | `HardeningGateTests.P0_5_*`; Service `test_ticks_and_progress_never_wait_for_ack`, `test_ack_for_and_apply_ack_reject_non_result_records`, `test_lost_ack_reconcile_replays_unacked_result_after_later_ticks`, `test_reconcile_returns_missing_and_repeats_open_result_delivery` |
+| P0-6 defensive Kopien / unveränderliche Ablage | umgesetzt (C# + Python) | `HardeningGateTests.P0_6_JournalAndPendingResult_AreDefensiveCopies`; Service `test_stored_records_are_immutable` |
 | P0-7 gemeinsamer Unity↔Python-Durchstich (H3) | offen | — |
 | P1 Checkpoint atomar/validiert, Readback-Lifecycle, Physik-Pause, Abschluss-Pose, Gate-Validierung | umgesetzt (C#) | PlayMode-Tests (`Checkpoint_SaveTwice_*`, `Checkpoint_ForeignBinding_*`, `Checkpoint_Restore_KeepsBodyYawInEyePose`, `CancelPending_*`, `BoundedBuffers_RejectRequestsWhenPipelineIsFull`, `PausedWorld_AlsoFreezesDynamicPhysics`), `AppendProgress_WithNegativePose_IsRejected` |
 | P1 Profilidentität/Journal-Commit-Punkt (Python), P2-Hygiene (Layer, Builder, CI-Exit, HUD) | offen | — |

@@ -145,19 +145,30 @@ Gemeinsame Bindung: `v=1`, `type`, `session`, `world`, `revision`, `line`, `gene
   13 gültige, 33 ungültige Fälle).
 - `journal.py` (`LifeJournal`): frisches Profil nur mit undurchsichtigem `profile_key`;
   Bindung `(profile, world, revision, line)` wird mit dem ersten angenommenen Ereignis
-  festgelegt; Ereignisse `seq` 0,1,2… lückenlos, `from_ms` = vorheriges `sim_ms` (vor dem
-  ersten 0); Zeitkonto += `sim_ms − from_ms` je Ereignis, genau einmal, nie aus Wanduhr.
+  festgelegt; Ereignisse `seq` 0,1,2… lückenlos, `from_ms` = vorheriges `sim_ms`; **erstes
+  Ereignis ist der Start-Tick `seq 0`, `from_ms 0`, `sim_ms 0`**; Zeitkonto += `sim_ms − from_ms`
+  je Ereignis, genau einmal, nie aus Wanduhr. **Pro `op` genau ein `result`**, `progress` nur
+  davor (sonst `JournalError` + Sperre); `tick` hat keine op.
 - Idempotent: gleicher `seq` mit identischem Inhalt → `"duplicate"` ohne Zustandsänderung;
   anderer Inhalt, Lücke, Zeitbruch oder fremde Bindung → `JournalError` + Sperre (persistiert).
-- ACK (`apply_ack`): prüft world/revision/line/seq/op, Sitzung/Generation dürfen neu sein;
-  schließt nur die Zustellung. `reconcile(after_seq)` liefert fehlende Folgen in Reihenfolge
-  und bei `after_seq == letzter seq` mit offener Zustellung diesen Datensatz erneut;
-  `after_seq` voraus → Sperre.
-- Ablage: `journal.jsonl` (append-only, fsync), `snapshot/profile.json` (tmp + fsync +
-  `os.replace`), `.bak` (letzter intakter Stand), `writer.lock` (`flock LOCK_EX|LOCK_NB` →
-  zweiter Schreiber: `WriterLockError`). Abgeschnittener Journal-Schweif wird verworfen;
+- **ACK nur für Endergebnisse**: nur `result` öffnet eine Zustellung; `tick`/`progress` sind nie
+  quittungspflichtig, `ack_for` lehnt sie ab. `apply_ack` prüft world/revision/line/seq/op
+  (Sitzung/Generation dürfen neu sein) und schließt nur die Zustellung. `reconcile(after_seq)`
+  liefert alle Folgen `> after_seq` in Reihenfolge und danach jedes noch unquittierte `result`
+  mit `seq ≤ after_seq` erneut (verlorenes ACK, auch bei späteren Ticks); `after_seq` voraus →
+  Sperre.
+- **Ablage unveränderlich**: Datensätze liegen als kanonische JSON-Strings; `record_at`,
+  `reconcile`, `snapshot` liefern frische Kopien; Mutation an Eingabe oder Rückgabe ändert den
+  Zustand nicht.
+- **Schreiber**: `writer.lock` (`flock LOCK_EX|LOCK_NB`) plus In-Prozess-Registry (zweiter
+  Schreiber im selben Prozess → `WriterLockError`); mutierende Aufrufe je Instanz serialisiert
+  (`RLock`); `close()` ist terminal (weitere Schreibversuche → `JournalClosedError`/`JournalLockedError`);
+  alle Schreibpfade setzen aktiven Besitz voraus.
+- Dateien: `journal.jsonl` (append-only, fsync), `snapshot/profile.json` (tmp + fsync +
+  `os.replace`), `.bak` (letzter intakter Stand). Abgeschnittener Journal-Schweif wird verworfen;
   andere Korruption oder kaputter Snapshot → letzter intakter Stand + Sperre, nie stiller Reset.
-- Offen: Transport/Handshake zum Gate, Verdichtung, Selbstbezeichnung (T22), Modelladapter.
+- Offen: Profilidentität gegen Journal binden (P1-5), Commit-Punkt/Fehlerszenarien (P1-6),
+  Transport/Handshake zum Gate, Verdichtung, Selbstbezeichnung (T22), Modelladapter.
 
 ## Härtung nach unabhängiger Fundament-Abnahme (28.12.2026)
 
