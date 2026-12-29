@@ -630,14 +630,14 @@ namespace Alpha.Tests.PlayMode
         public IEnumerator WorldLink_E2E_WithRealPythonService_FullCycle()
         {
             string repo = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
-            string script = Path.Combine(repo, "service", "run_deterministic_service.py");
-            Assert.IsTrue(File.Exists(script), "service script missing: " + script);
+            string serviceScript = Path.Combine(repo, "service", "run_deterministic_service.py");
+            Assert.IsTrue(File.Exists(serviceScript), "service script missing: " + serviceScript);
             string work = Path.Combine(Path.GetTempPath(), "kakapo_e2e_" + Guid.NewGuid().ToString("N"));
             string runDir = Path.Combine(work, "run");
             string profile = Path.Combine(work, "profile");
             Directory.CreateDirectory(runDir);
             var psi = new System.Diagnostics.ProcessStartInfo("python3",
-                "\"" + script + "\" --rundir \"" + runDir + "\" --profile-root \"" + profile + "\" --world alpha01 --revision r1 --line b1 --script \"gehen:0.4\" --duration 45")
+                "\"" + serviceScript + "\" --rundir \"" + runDir + "\" --profile-root \"" + profile + "\" --world alpha01 --revision r1 --line b1 --script \"gehen:0.4\" --duration 45")
             { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
             System.Diagnostics.Process proc = null;
             try
@@ -658,45 +658,127 @@ namespace Alpha.Tests.PlayMode
                 float wait = 0f;
                 while (link.State != WorldLink.LinkState.Ready && wait < 15f) { wait += Time.unscaledDeltaTime; yield return null; }
                 Assert.AreEqual(WorldLink.LinkState.Ready, link.State, "link did not become Ready: " + link.LastError + " / " + link.LastStatus);
+                Assert.IsFalse(_refs.World.Running, "the link must not start the simulation automatically after Ready");
+                Assert.IsFalse(link.AllowSynthetic, "without the TESTPROFILE marker synthetic proposals must stay locked");
+                _refs.World.StartSimulation();
 
                 wait = 0f;
                 while ((link.AckedOps < 1 || link.CompletedOps < 1) && wait < 20f) { wait += Time.unscaledDeltaTime; yield return null; }
                 Assert.GreaterOrEqual(link.WindowsOpened, 1, "no observe window opened");
                 Assert.GreaterOrEqual(link.AcceptedOps, 1, "no op accepted (bad frames " + link.BadInboundFrames + ", errors " + link.ProtocolErrors + ", service proposals " + link.ServiceProposals + ")");
                 Assert.GreaterOrEqual(link.CompletedOps, 1, "op never completed: " + link.LastError);
-                Assert.GreaterOrEqual(link.AckedOps, 1, "result never acknowledged (protoErr=" + link.ProtocolErrors + ", badIn=" + link.BadInboundFrames + ", lastError=" + link.LastError + ", gateState=" + (link.Gate != null ? link.Gate.State.ToString() : "null") + ", pending=" + (link.Gate != null && link.Gate.HasPendingResult) + ")");
+                Assert.GreaterOrEqual(link.AckedOps, 1, "result never acknowledged (protoErr=" + link.ProtocolErrors + ", lastError=" + link.LastError + ", gate=" + link.Gate.State + ")");
                 Assert.GreaterOrEqual(link.ServiceProposals, 1, "proposal did not come from the python service");
                 Assert.Greater(Vector3.Distance(SmallRoom.SpawnFeet, _refs.Rig.LastPose.Feet), 0.3f, "agent did not move through the link");
 
                 List<WorldMessage> worldRecords = link.Journal.SnapshotRecords();
-                bool sawTick0 = false, sawAccept = false, sawProgress = false, sawResultPose = false, sawResult = false;
+                bool sawTick0 = false, sawAccept = false, sawProgress = false, sawResultPose = false;
+                int lastResultSeq = -1;
                 foreach (var r in worldRecords)
                 {
                     if (r.Kind == MessageKind.Tick && r.Seq == 0 && r.SimMs == 0) sawTick0 = true;
                     if (r.Kind == MessageKind.Accept) sawAccept = true;
                     if (r.Kind == MessageKind.Progress) sawProgress = true;
-                    if (r.Kind == MessageKind.Result && r.Pose != null) sawResultPose = true;
-                    if (r.Kind == MessageKind.Result) sawResult = true;
+                    if (r.Kind == MessageKind.Result && r.Pose != null) { sawResultPose = true; lastResultSeq = (int)r.Seq; }
                 }
                 Assert.IsTrue(sawTick0, "world journal has no start tick");
                 Assert.IsTrue(sawAccept, "world journal has no accept record");
-                Assert.IsTrue(sawResult, "world journal has no result");
-                Assert.IsTrue(sawResultPose || link.CompletedOps < 1, "result carries no pose");
+                Assert.IsTrue(sawProgress, "world journal has no progress record between accept and result");
+                Assert.IsTrue(sawResultPose, "world journal has no result with pose");
 
                 string pj = Path.Combine(profile, "journal.jsonl");
                 Assert.IsTrue(File.Exists(pj), "python journal missing");
                 string[] plines = File.ReadAllLines(pj);
-                Assert.GreaterOrEqual(plines.Length, 3, "python journal too short");
+                Assert.Greater(plines.Length, lastResultSeq, "python journal does not contain the acknowledged result yet");
                 Assert.LessOrEqual(plines.Length, worldRecords.Count, "python applied more records than the world persisted");
-                // the python journal must equal the world journal prefix record by record
                 for (int i = 0; i < plines.Length; i++)
                 {
                     WorldMessage pm;
                     ContractError perr;
                     Assert.IsTrue(MessageParser.TryParse(plines[i], out pm, out perr), "python journal line " + i + ": " + perr);
-                    Assert.AreEqual(worldRecords[i].Seq, pm.Seq, "seq mismatch at " + i);
-                    Assert.AreEqual(worldRecords[i].Kind, pm.Kind, "kind mismatch at " + i);
+                    Assert.AreEqual(MessageWriter.ToJson(worldRecords[i]), MessageWriter.ToJson(pm),
+                        "journal record differs at seq " + i + " (kind " + worldRecords[i].Kind + " vs " + pm.Kind + ")");
                 }
+                _refs.World.Pause();
+            }
+            finally
+            {
+                try { if (proc != null && !proc.HasExited) proc.Kill(); } catch (Exception) { }
+                try { if (proc != null) proc.Dispose(); } catch (Exception) { }
+                try { if (Directory.Exists(work)) Directory.Delete(work, true); } catch (Exception) { }
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator WorldLink_SyntheticTestDriverAndPauseResume_WithRealService()
+        {
+            string repo = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+            string serviceScript = Path.Combine(repo, "service", "run_deterministic_service.py");
+            string work = Path.Combine(Path.GetTempPath(), "kakapo_syn_" + Guid.NewGuid().ToString("N"));
+            string runDir = Path.Combine(work, "run");
+            string profile = Path.Combine(work, "profile");
+            Directory.CreateDirectory(runDir);
+            File.WriteAllText(Path.Combine(runDir, "TESTPROFILE"), "isolated test profile marker");
+            var psi = new System.Diagnostics.ProcessStartInfo("python3",
+                "\"" + serviceScript + "\" --rundir \"" + runDir + "\" --profile-root \"" + profile + "\" --world alpha01 --revision r1 --line b1 --script \"\" --duration 45")
+            { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+            System.Diagnostics.Process proc = null;
+            try
+            {
+                proc = System.Diagnostics.Process.Start(psi);
+                string info = Path.Combine(runDir, "service.json");
+                float t = 0f;
+                while (!File.Exists(info) && t < 15f) { t += Time.unscaledDeltaTime; yield return null; }
+                Assert.IsTrue(File.Exists(info), "service.json never appeared");
+
+                UnityEngine.Object.DestroyImmediate(_refs.Root);
+                _refs = SmallRoom.Build();
+                _refs.World.CheckpointPath = _checkpointPath;
+                WorldLink link = _refs.Link;
+                link.RunDirectory = runDir;
+                link.Active = true;
+                float wait = 0f;
+                while (link.State != WorldLink.LinkState.Ready && wait < 15f) { wait += Time.unscaledDeltaTime; yield return null; }
+                Assert.AreEqual(WorldLink.LinkState.Ready, link.State, "link not Ready: " + link.LastError + " / " + link.LastStatus);
+                Assert.IsTrue(link.AllowSynthetic, "TESTPROFILE marker must enable the isolated synthetic mode");
+                _refs.World.StartSimulation();
+                _refs.Driver.SetEnabled(true);
+
+                wait = 0f;
+                while ((link.AckedOps < 2 || link.SyntheticProposals < 2) && wait < 25f) { wait += Time.unscaledDeltaTime; yield return null; }
+                Assert.GreaterOrEqual(link.SyntheticProposals, 2, "T never produced synthetic proposals (badIn=" + link.BadInboundFrames + ", err=" + link.ProtocolErrors + ")");
+                Assert.GreaterOrEqual(link.AckedOps, 2, "synthetic ops not acknowledged: " + link.LastError);
+                Assert.AreEqual(0, link.ServiceProposals, "the silent service must not propose");
+                Assert.Greater(Vector3.Distance(SmallRoom.SpawnFeet, _refs.Rig.LastPose.Feet), 0.2f, "synthetic proposal did not move the agent");
+
+                // human pause: gate generation is invalidated first, running op is finalized measured
+                _refs.World.Pause();
+                float pw = 0f;
+                while (pw < 0.4f) { pw += Time.unscaledDeltaTime; yield return null; }
+                Assert.IsTrue(_refs.World.Paused, "world should be paused");
+                Assert.AreEqual(GateState.Paused, link.Gate.State, "pause must put the gate into Paused (generation invalidated)");
+                int acceptedAtPause = link.AcceptedOps;
+                Vector3 posAtPause = _refs.Rig.LastPose.Feet;
+                pw = 0f;
+                while (pw < 0.5f) { pw += Time.unscaledDeltaTime; yield return null; }
+                Assert.AreEqual(acceptedAtPause, link.AcceptedOps, "no op may be accepted while paused");
+                Assert.AreEqual(posAtPause.z, _refs.Rig.LastPose.Feet.z, 1e-4f, "the agent must not move while paused");
+                Assert.AreEqual(0, link.ProtocolErrors, "pause must not cause protocol errors: " + link.LastError);
+
+                // explicit resume: controlled handover (generation), then new synthetic ops run again
+                _refs.World.ResumeFromPause();
+                wait = 0f;
+                int ackedAtPause = link.AckedOps;
+                while (link.AckedOps < ackedAtPause + 1 && wait < 20f) { wait += Time.unscaledDeltaTime; yield return null; }
+                Assert.Greater(link.AcceptedOps, acceptedAtPause, "no new op accepted after resume (gate=" + link.Gate.State + ", err=" + link.LastError + ")");
+                Assert.GreaterOrEqual(link.AckedOps, ackedAtPause + 1, "resumed op not acknowledged: " + link.LastError);
+                Assert.AreEqual(0, link.ProtocolErrors, "resume must not cause protocol errors: " + link.LastError);
+
+                // T off: a synthetic pending/running op is cancelled measured; nothing stays stuck
+                _refs.Driver.SetEnabled(false);
+                pw = 0f;
+                while (pw < 0.6f) { pw += Time.unscaledDeltaTime; yield return null; }
+                Assert.IsFalse(link.OpRunning, "op still running after T off");
                 _refs.World.Pause();
             }
             finally

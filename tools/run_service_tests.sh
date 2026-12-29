@@ -3,7 +3,7 @@
 # tests ran (EXPECT_MIN_SERVICE, default 83).
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-MIN="${EXPECT_MIN_SERVICE:-83}"
+MIN="${EXPECT_MIN_SERVICE:-86}"
 cd "$ROOT/service" || exit 1
 OUT="$(python3 -m unittest discover -s tests 2>&1)"
 CODE=$?

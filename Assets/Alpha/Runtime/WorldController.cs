@@ -43,6 +43,30 @@ namespace Alpha.Runtime
 
         public int StepsExecuted { get; private set; }
 
+        /// <summary>
+        /// Restores the world's durable state after a restart/reconnect (review P0-3): the clock, the
+        /// authoritative world seq from the gate and the last measured pose stored with a result.
+        /// Observation and movement may only continue from this state.
+        /// </summary>
+        public void RestoreStateFromJournal(long simMs, long lastSeq, PoseSample pose)
+        {
+            Clock.SetStep(simMs / SimClock.StepMs);
+            StepsExecuted = (int)(simMs / SimClock.StepMs);
+            WorldSeq = lastSeq;
+            Started = true;
+            if (Rig != null && pose != null)
+            {
+                Rig.RestorePose(pose);
+            }
+            Physics.SyncTransforms();
+        }
+
+        /// <summary>Keeps the world's own seq counter aligned with the authoritative gate seq.</summary>
+        public void SyncWorldSeq(long seq)
+        {
+            WorldSeq = seq;
+        }
+
         /// <summary>Fired at the end of every fixed step, after the step's final pose measurement.</summary>
         public event Action StepCompleted;
 

@@ -1,18 +1,24 @@
 """Deterministic proposal service for the Alpha loopback contract (test driver, no model).
 
-Speaks newline-delimited JSON on 127.0.0.1 (see docs/TRANSPORT.md):
-  client -> {"ctl":"auth","token":...}                     (must be the first line)
+Wire protocol (docs/TRANSPORT.md), newline-delimited JSON on 127.0.0.1:
+  client -> {"ctl":"auth","token":...}                        must be the first line
   server -> {"ctl":"hello","offer":{...HandshakeOffer...}}
-  client -> {"ctl":"ready","session":S,"generation":G}     (after gate.ConfirmReconciled)
-  client -> {"type":"observe"|"replay", ...}               (WorldMessage objects)
-  server -> {"type":"reconcile"|"propose"|"ack", ...}      (WorldMessage objects)
-  server -> {"ctl":"error","error":"..."}                  (journal/protocol failure)
+  client -> {"ctl":"sync","seq":N}                            "confirm durable state up to N"
+  server -> {"ctl":"confirmed","processed_seq":N,"sim_ms":N,"open_op":...|null}
+  client -> {"ctl":"ready","session":S,"generation":G}        sets the active binding
+  client -> {"ctl":"generation","session":S,"generation":G}   controlled handover (G = current+1)
+  server -> {"ctl":"generation_ok","generation":G}
+  client -> WorldMessage {"type":"observe"|"replay", ...}
+  server -> WorldMessage {"type":"reconcile"|"propose"|"ack", ...}
+  server -> {"ctl":"error","error":"..."}
 
-The service uses the real life journal (`LifeJournal`) and the real contract parser. Its
-policy is deterministic: for every `observe` it sends the next scripted action as `propose`
-(or stays silent when the script is exhausted), and it acknowledges every applied or
-duplicate `result`. Every world event is applied in sequence order; a journal conflict is
-reported and locks the journal.
+Binding rules (review P0-1):
+- Every inbound WorldMessage is parsed by the strict contract parser.
+- The active binding (session, generation) is set only by `ready` / `generation`; an `observe`
+  never changes it.
+- A `replay` envelope must carry the active session/generation; its embedded record keeps its
+  historical origin (old session/generation of the original record).
+- ACKs and all outgoing messages carry the ACTIVE binding, never the historical record binding.
 """
 from __future__ import annotations
 
@@ -56,6 +62,10 @@ def parse_script(text: str):
     return actions
 
 
+class ProtocolError(Exception):
+    """Controlled rejection of an unauthorised or malformed frame (never journaled)."""
+
+
 class DeterministicService:
     """One-client-at-a-time loopback service around LifeJournal."""
 
@@ -77,9 +87,49 @@ class DeterministicService:
         self._script_index = 0
         self.session = None
         self.generation = None
+        self._sync_target = None
         self.errors = 0
 
-    # ------------------------------------------------------------------ frames
+    # ------------------------------------------------------------------ binding
+
+    def _require_binding(self):
+        if self.session is None or self.generation is None:
+            raise ProtocolError("no active binding yet (ready missing)")
+        return self.session, self.generation
+
+    def _header(self, kind: str) -> dict:
+        session, generation = self._require_binding()
+        return {"v": contract.VERSION, "type": kind, "session": session,
+                "world": self.journal.world or self.world,
+                "revision": self.journal.revision or self.revision,
+                "line": self.journal.line or self.line,
+                "generation": generation}
+
+    def _ctl(self, name: str, **fields) -> dict:
+        out = {"ctl": name}
+        out.update(fields)
+        return out
+
+    def set_ready(self, session, generation):
+        """Controlled binding after the world's handshake confirmed durable state."""
+        if not contract.is_valid_id(session):
+            raise ProtocolError("ready.session invalid")
+        if type(generation) is not int or generation < 1:
+            raise ProtocolError("ready.generation invalid")
+        if self.session == session and self.generation is not None and generation != self.generation:
+            raise ProtocolError("ready.generation jump without handover")
+        self.session = session
+        self.generation = generation
+
+    def advance_generation(self, session, generation):
+        """Explicit controlled handover (pause/resume): same session, generation = current + 1."""
+        cur_session, cur_gen = self._require_binding()
+        if session != cur_session:
+            raise ProtocolError("generation handover for a foreign session")
+        if type(generation) is not int or generation != cur_gen + 1:
+            raise ProtocolError("generation must be %d" % (cur_gen + 1))
+        self.generation = generation
+        return self._ctl("generation_ok", generation=generation)
 
     def make_offer(self) -> dict:
         open_op = None
@@ -98,66 +148,88 @@ class DeterministicService:
             "paused": bool(self.journal.locked),
         }
 
-    def _header(self, kind: str, session: str, generation: int) -> dict:
-        return {"v": contract.VERSION, "type": kind, "session": session,
-                "world": self.journal.world or self.world,
-                "revision": self.journal.revision or self.revision,
-                "line": self.journal.line or self.line,
-                "generation": generation}
+    def _confirmed(self) -> dict:
+        open_op = None
+        for op, info in self.journal.ops.items():
+            if isinstance(info, dict) and info.get("status") == "open":
+                open_op = op
+        return self._ctl("confirmed", processed_seq=self.journal.last_seq,
+                         sim_ms=self.journal.sim_ms, open_op=open_op)
 
-    def on_ready(self, session: str, generation: int):
-        """Returns the reconcile request (service pulls anything it missed)."""
-        self.session = session
-        self.generation = generation
-        msg = self._header("reconcile", session, generation)
+    def request_sync(self, seq):
+        """World says: my durable journal ends at `seq`; confirm what you really stored."""
+        if type(seq) is not int or seq < -1:
+            raise ProtocolError("sync.seq invalid")
+        if self.journal.last_seq == seq:
+            self._sync_target = None
+            return [self._confirmed()]
+        if self.journal.last_seq > seq:
+            raise ProtocolError("sync.seq %d is behind my journal %d" % (seq, self.journal.last_seq))
+        self._sync_target = seq
+        msg = self._header("reconcile")
         msg["after_seq"] = self.journal.last_seq
         return [msg]
 
-    def on_world_message(self, obj: dict, session: str | None, generation: int | None):
-        """Applies a WorldMessage (observe | replay) and returns messages to send back."""
-        kind = obj.get("type")
-        if kind == "observe":
-            if obj.get("session") is not None:
-                self.session = obj["session"]
-                self.generation = obj["generation"]
-            return self._propose_for(obj)
-        if kind == "replay":
-            record = obj.get("record")
-            if not isinstance(record, dict):
-                raise ValueError("replay without record")
-            msg = contract.parse_message(json.dumps(record, separators=(",", ":")))
-            try:
-                outcome = self.journal.apply_world_event(msg)
-            except JournalError as exc:
-                self.errors += 1
-                raise
-            out = []
-            if msg.kind == "result":
-                if self._drop_acks_left > 0:
-                    self._drop_acks_left -= 1  # simulated lost ACK: no ack is sent
-                else:
-                    ack = self._header("ack", msg.session, msg.generation)
-                    ack["op"] = msg.op
-                    ack["seq"] = msg.seq
-                    self.journal.apply_ack(json.dumps(ack, separators=(",", ":")))
-                    out.append(ack)
-            return out
-        raise ValueError("unexpected world message type %r" % kind)
+    def _maybe_confirm(self):
+        if self._sync_target is not None and self.journal.last_seq >= self._sync_target:
+            self._sync_target = None
+            return [self._confirmed()]
+        return []
 
-    def _propose_for(self, observe: dict):
+    # ------------------------------------------------------------------ world messages
+
+    def on_world_message(self, obj: dict, session=None, generation=None):
+        """Applies one strict WorldMessage (observe | replay) under the active binding.
+
+        Returns the WorldMessages to send back. Raises ProtocolError / JournalError on conflict.
+        The optional session/generation arguments are accepted for call compatibility only; the
+        authoritative binding is the service's own active binding.
+        """
+        cur_session, cur_gen = self._require_binding()
+        kind = obj.get("type")
+        if kind not in ("observe", "replay"):
+            raise ProtocolError("unsupported world message type %r" % kind)
+        msg = contract.parse_message(json.dumps(obj, separators=(",", ":")))
+        if msg.session != cur_session or msg.generation != cur_gen:
+            raise ProtocolError("stale envelope binding %s/%s (active %s/%s)" %
+                                (msg.session, msg.generation, cur_session, cur_gen))
+        if kind == "observe":
+            return self._propose_for(msg)
+        record = msg.record
+        if record is None:
+            raise ProtocolError("replay without record")
+        try:
+            self.journal.apply_world_event(record)
+        except JournalError:
+            self.errors += 1
+            raise
+        out = []
+        if record.kind == "result":
+            if self._drop_acks_left > 0:
+                self._drop_acks_left -= 1  # simulated lost ACK: no ack is sent
+            else:
+                ack = self._header("ack")
+                ack["op"] = record.op
+                ack["seq"] = record.seq
+                self.journal.apply_ack(json.dumps(ack, separators=(",", ":")))
+                out.append(ack)
+        out.extend(self._maybe_confirm())
+        return out
+
+    def _propose_for(self, observe):
         if not self.script:
             return []  # silence is a valid policy result
         action = self.script[self._script_index % len(self.script)]
         self._script_index += 1
         if self.think_ms:
             time.sleep(self.think_ms / 1000.0)
-        msg = self._header("propose", observe["session"], observe["generation"])
+        msg = self._header("propose")
         msg.update({
-            "frame": observe["frame"],
-            "pose_seq": observe["pose_seq"],
-            "op": observe["op"],
+            "frame": observe.frame,
+            "pose_seq": observe.pose_seq,
+            "op": observe.op,
             "action": action,
-            "base_seq": observe["seq"],
+            "base_seq": observe.seq,
         })
         return [msg]
 
@@ -172,7 +244,7 @@ class DeterministicService:
                 del buf[:idx + 1]
                 return line
             if len(buf) > MAX_LINE:
-                return None  # oversize framing: drop the connection, fresh reconnect re-handshakes
+                return None  # oversize framing: drop the connection; a reconnect re-handshakes
             chunk = conn.recv(4096)
             if not chunk:
                 return None
@@ -217,20 +289,29 @@ class DeterministicService:
                 try:
                     if ctl == "hello_request":
                         conn.sendall(_encode({"ctl": "hello", "offer": self.make_offer()}))
-                        continue
-                    if ctl == "ready":
-                        for msg in self.on_ready(obj.get("session"), obj.get("generation")):
-                            conn.sendall(_encode(msg))
-                        continue
-                    if ctl == "reconcile" or ctl == "ping":
-                        continue
-                    if "type" in obj:
-                        for msg in self.on_world_message(obj, self.session, self.generation):
-                            conn.sendall(_encode(msg))
-                        continue
-                    conn.sendall(_encode({"ctl": "error", "error": "unknown frame"}))
+                    elif ctl == "ready":
+                        self.set_ready(obj.get("session"), obj.get("generation"))
+                        conn.sendall(_encode(self._ctl("ready_ok", generation=self.generation)))
+                        msg = self._header("reconcile")
+                        msg["after_seq"] = self.journal.last_seq
+                        conn.sendall(_encode(msg))
+                    elif ctl == "generation":
+                        reply = self.advance_generation(obj.get("session"), obj.get("generation"))
+                        conn.sendall(_encode(reply))
+                    elif ctl == "sync":
+                        for reply in self.request_sync(obj.get("seq")):
+                            conn.sendall(_encode(reply))
+                    elif ctl in ("reconcile", "ping"):
+                        pass
+                    elif "type" in obj:
+                        for reply in self.on_world_message(obj):
+                            conn.sendall(_encode(reply))
+                    else:
+                        raise ProtocolError("unknown frame")
+                except ProtocolError as exc:
+                    self.errors += 1
+                    conn.sendall(_encode({"ctl": "error", "error": "protocol: %s" % exc}))
                 except JournalError as exc:
-                    self.session = None
                     conn.sendall(_encode({"ctl": "error", "error": "journal: %s" % exc}))
                 except (ValueError, KeyError, TypeError) as exc:
                     self.errors += 1

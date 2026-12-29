@@ -50,8 +50,14 @@ namespace Alpha.Runtime
 
         public void SetEnabled(bool enabled)
         {
+            bool was = Enabled;
             Enabled = enabled;
-            if (!enabled) CurrentLabel = "";
+            if (!enabled)
+            {
+                CurrentLabel = "";
+                string note;
+                if (was && Link != null) Link.CancelSyntheticOp(out note); // pending synthetic op is aborted measured
+            }
         }
 
         private static string Describe(ActionSpec action)

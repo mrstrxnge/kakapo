@@ -170,6 +170,35 @@ Gemeinsame Bindung: `v=1`, `type`, `session`, `world`, `revision`, `line`, `gene
 - Offen: Profilidentität gegen Journal binden (P1-5), Commit-Punkt/Fehlerszenarien (P1-6),
   Transport/Handshake zum Gate, Verdichtung, Selbstbezeichnung (T22), Modelladapter.
 
+## Review 29.12.2026 (WorldLink P0-1…P0-4, P1-5) — behoben
+
+- **P0-1 Bindung**: `deterministic.py` hält genau eine aktive Bindung (Session/Generation), gesetzt
+  nur durch `ctl ready` bzw. kontrolliertes `ctl generation` (gleiche Session, Generation = alt+1).
+  Jede Weltnachricht wird strikt über `contract.parse_message` validiert; der Replay-Umschlag muss die
+  aktive Bindung tragen, der eingebettete Record behält seine historische Herkunft. ACK und alle
+  ausgehenden Nachrichten tragen die aktive Bindung. `observe` ändert nie die Bindung. Unity
+  `SendReplay` adressiert den Umschlag mit `gate.Session`/`gate.Generation`, nie mit dem Record.
+- **P0-2 Handshake**: `hello` → `Connect` → Replays → `ctl sync{seq}` → Python antwortet
+  `ctl confirmed{processed_seq,sim_ms,open_op}` (bei Rückstand erst `reconcile`) → Unity vergleicht mit
+  `gate.LastSeq/LastSimMs/OpenOp` → `ConfirmReconciled` → Start-Tick 0 (nur nach Bestätigung; Speicher-
+  fehler = Sperre) → `ctl ready`. Kein automatischer Start/Resume; Pause bleibt über Reconnect erhalten.
+- **P0-3 Restore = Welt-Restore**: `WorldController.RestoreStateFromJournal(simMs, gate.LastSeq, Pose aus
+  letztem Result)` stellt Uhr, Steps, autoritative Sequenz und die gemessene Pose her (kein
+  Phantomschritt, bestätigtes Resultat nie erneut ausgeführt). `world_binding.json` bindet Profil-ID,
+  Welt, Revision und Linie dauerhaft an das Verzeichnis; ein fremdes `service.json` wird abgewiesen.
+- **P0-4 Motorgrenze**: zentraler Pausen-/Resume-Pfad (`HandlePauseTransitions`): Gate zuerst pausieren
+  (Generation++, Akzeptanz zu, Fenster entwertet), laufender Auftrag aus echtem Messergebnis abschließen;
+  Resume = explizite Generation-Übergabe + `ready`. `HandlePropose`/`InjectSyntheticAction` akzeptieren
+  nur bei laufender Simulation und offenem Fenster; Speicherfehler bei Tick/Progress/Result, Gate-Lock
+  oder Abgleichsfehler sperren den Link (Simulation steht). `CancelSyntheticOp` bricht einen laufenden
+  synthetischen Auftrag gemessen ab; `InjectSyntheticAction` liefert true nur bei Annahme. Synthetik ist
+  nur mit Marker-Datei `TESTPROFILE` im Run-Verzeichnis erlaubt (kein Default-Bool).
+- **P1-5 Aufnahme**: Bindung (Seq, PoseSeq, Frame, SimMs) wird bei der Anfrage eingefroren; verspätete
+  Bilder werden verworfen, ausstehende Anfragen bei Pause/Stop/Linkverlust entwertet. Bild **bytes**
+  werden im Alpha-Test nicht übertragen (offen für die Modellintegration, keine Behauptung).
+  E2E-Test vergleicht das ganze gemeinsame Journal-Präfix kanonisch (alle Felder) und fordert Progress
+  und Result-Pose ausdrücklich.
+
 ## WorldLink und deterministischer Testdienst (29.12.2026)
 
 - **Ein Ausführungspfad** (`Assets/Alpha/Runtime/WorldLink.cs`): Vorschlagsquelle (Testtreiber T oder

@@ -12,8 +12,9 @@ Operationssemantik, echter Unity↔Python-Durchstich, Prozess-Kill-Fälle).
 - Gepusht bis `6c70f89` (STOP-Review C#-Teil). Der Python-Teil des STOP-Reviews
   (`accept`-Striktheit, `result.pose`, Flows-Tests, 78 Service-Tests) ist lokal committet;
   `main` ist ggf. 1–2 Commits vor `origin` → im User-Turn pushen (Subagenten-Turns blockieren `git push`).
-- Verifiziert zuletzt: **EditMode 65/65**, **PlayMode 23/23** (Editor + echtes Metal; inkl. WorldLink-E2E mit echtem
-  Python-Prozess), **Service 83/83** (Pflicht-Minima: 65 / 23 / 83 in `tools/`).
+- Verifiziert zuletzt: **EditMode 65/65**, **PlayMode 24/24** (Editor + echtes Metal; WorldLink-E2E-Dienst + synthetischer
+  T-Pfad mit Pause/Resume gegen echten Python-Prozess), **Service 86/86** (Pflicht-Minima: 65 / 24 / 86 in `tools/`).
+  Review 29.12. (P0-1…P0-4, P1-5): behoben, lokal committet — **nicht gepusht** (auf Wunsch von Lukas).
 - Player `out/player/Kakapo.app`: Stamp **`87fa20c`**, dirty=false, 75 MB — mit WorldLink + Testtreiber
   als reiner Vorschlagsquelle, gestartet (open -g, PID 55355, Log sauber).
   Bedienung: WASD/Maus/Shift (Erste-Person-Beobachter), P Start/Pause, T Testtreiber (nur im isolierten
