@@ -219,3 +219,21 @@ unbegrenzte Dauerbetriebs-Freigabe behauptet. Linux statx-Retest ausstehend.
   jede gemessene Wirkung 90°, tatsächliche Pose modulo 360 exakt, abgeschlossene
   Heading-Werte im Bereich [-180°,180°]. 67/67 EditMode, 24/24 Metal-PlayMode,
   95/95 Python, Release-Build OK. Erneute reine Player-Abnahme folgt.
+
+## Erneute Standalone- und Linux-Abnahme nach Winkelkorrektur
+- Mac Release e857bab53254d1679b9111a8709aa06c64255554, Tree
+  088ac0e7802220bb820540f84ed49662f21d3410, Stamp dirty=false: 12,1-s-Echter
+  Player-Zyklus mit 232/232 identischen Journalrecords, 14 echten Motorresultaten,
+  verifizierten realen PNGs auf beiden Dienstverbindungen. Dienst-Kill/Restart
+  2,66s inkl. 2s Wartezeit. Letztes Ergebnis Body-Yaw -162°, nicht 558°.
+  Speicherfault-Player-Matrix 3/3 erneut PASS; Development-Player-Kill-Matrix
+  4/4 erneut PASS. Normale Regressionen 95 + 67 + 24 = 186 bestanden.
+- Cloud Linux x86_64, .NET 8.0.428, tatsächlicher C#-Vertrag und
+  FileWorldJournal inklusive Linux statx/native flock, reale TCP-Verbindung,
+  synthetisches Resultat ausdrücklich ohne Unity-Physik, echte Python-Kill/
+  Wiederanlauf-/ACK-Probe **PASS**; 95/95 Python ebenfalls bestanden.
+- Separater unabhängiger Linux-.NET-StorageProbe: drei reale externe
+  Dateifehler (ersetzen, entfernen, gleich große In-Place-Änderung) **3/3 PASS**
+  und jeweils tatsächlich zweiter .NET-Prozess am exklusiven Writer abgewiesen.
+  Kein Linux-Unity-Grafiktest behauptet. Reproduzierbar mit .NET 8:
+  `dotnet run --project tools/contract_probe/StorageProbe.csproj`.
