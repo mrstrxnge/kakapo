@@ -280,8 +280,10 @@ namespace Alpha.Contract
         public string Session => _session;
         public long Generation => _generation;
         public long LastSeq => _journal.Count - 1;
+        public WorldMessage LastRecord => _journal.Count == 0 ? null : _journal[_journal.Count - 1].Clone();
         public long LastSimMs => _lastSimMs;
         public string OpenOp => _window != null ? _window.Op : null;
+        public string UnfinishedOp => HasUnfinishedOperation ? _window.Op : null;
         public bool HasPendingResult => _pendingResult != null;
         public WorldMessage PendingResult => _pendingResult != null ? _pendingResult.Clone() : null;
         public IReadOnlyList<WorldMessage> Journal
@@ -765,6 +767,11 @@ namespace Alpha.Contract
 
         public bool AppendTick(long simMs, out WorldMessage tick, out ContractError error)
         {
+            return AppendTick(simMs, 0, null, out tick, out error);
+        }
+
+        public bool AppendTick(long simMs, long poseSeq, PoseFact pose, out WorldMessage tick, out ContractError error)
+        {
             tick = null;
             error = default;
             if (_lockCode != ErrorCode.None)
@@ -799,6 +806,8 @@ namespace Alpha.Contract
                 Seq = _journal.Count,
                 SimMs = simMs,
                 FromMs = _lastSimMs,
+                PoseSeq = poseSeq,
+                Pose = pose != null ? pose.Clone() : null,
             };
             if (!ValidateGenerated(tick, out error)) { tick = null; return false; }
             if (!AppendPersisted(tick, out error)) { tick = null; return false; }
@@ -1072,6 +1081,18 @@ namespace Alpha.Contract
             _lockCode = ErrorCode.None;
             _servicePaused = false;
             _state = GateState.Disconnected;
+            return true;
+        }
+
+        public bool AuthorizeResumeWhileDisconnected(out ContractError error)
+        {
+            error = default;
+            if (_state != GateState.Disconnected || HasUnfinishedOperation || _lockCode != ErrorCode.None)
+            {
+                error = Fail(ErrorCode.InvalidState, "cannot authorize resume before a safe disconnected state");
+                return false;
+            }
+            _paused = false;
             return true;
         }
 

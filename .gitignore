@@ -48,3 +48,8 @@ venv/
 
 # Agent scratch
 /.agent/
+
+# Independent .NET contract probe, not Unity-generated
+!/tools/contract_probe/ContractProbe.csproj
+/tools/contract_probe/bin/
+/tools/contract_probe/obj/

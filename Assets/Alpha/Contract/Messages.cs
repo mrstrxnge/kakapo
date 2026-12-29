@@ -224,7 +224,7 @@ namespace Alpha.Contract
                 case MessageKind.Accept: specific = new[] { "seq", "sim_ms", "from_ms", "op", "base_seq", "frame", "pose_seq", "action" }; break;
                 case MessageKind.Result: specific = new[] { "frame", "op", "seq", "status", "sim_ms", "sensed", "pose_seq", "base_seq", "from_ms", "pose" }; break;
                 case MessageKind.Progress: specific = new[] { "frame", "op", "seq", "sim_ms", "from_ms", "pose_seq", "sensed" }; break;
-                case MessageKind.Tick: specific = new[] { "seq", "sim_ms", "from_ms" }; break;
+                case MessageKind.Tick: specific = new[] { "seq", "sim_ms", "from_ms", "pose", "pose_seq" }; break;
                 case MessageKind.Ack: specific = new[] { "op", "seq" }; break;
                 case MessageKind.Reconcile: specific = new[] { "after_seq", "op" }; break;
                 case MessageKind.Replay: specific = new[] { "record" }; break;
@@ -302,6 +302,17 @@ namespace Alpha.Contract
                     m.SimMs = r.ReqInt("sim_ms", 0, ContractLimits.MaxSafeInteger);
                     m.FromMs = r.ReqInt("from_ms", 0, ContractLimits.MaxSafeInteger);
                     if (r.Error == null && m.FromMs > m.SimMs) r.BadValue("from_ms must not exceed sim_ms");
+                    {
+                        JsonValue poseVal, seqVal;
+                        bool hasPose = o.TryGet("pose", out poseVal);
+                        bool hasSeq = o.TryGet("pose_seq", out seqVal);
+                        if (hasPose != hasSeq) r.BadValue("tick requires pose and pose_seq together");
+                        if (hasPose && hasSeq)
+                        {
+                            m.Pose = ParsePose(r, poseVal);
+                            m.PoseSeq = r.ReqInt("pose_seq", 1, ContractLimits.MaxSafeInteger);
+                        }
+                    }
                     break;
                 case MessageKind.Ack:
                     m.Op = r.ReqId("op");
@@ -666,6 +677,18 @@ namespace Alpha.Contract
                     Field(sb, "seq", JsonOut.Int(m.Seq)).Append(',');
                     Field(sb, "sim_ms", JsonOut.Int(m.SimMs)).Append(',');
                     Field(sb, "from_ms", JsonOut.Int(m.FromMs));
+                    if (m.Pose != null)
+                    {
+                        sb.Append(',');
+                        Field(sb, "pose_seq", JsonOut.Int(m.PoseSeq));
+                        sb.Append(",\"pose\":{\"x\":").Append(JsonOut.Num(m.Pose.X))
+                          .Append(",\"y\":").Append(JsonOut.Num(m.Pose.Y))
+                          .Append(",\"z\":").Append(JsonOut.Num(m.Pose.Z))
+                          .Append(",\"body_yaw_deg\":").Append(JsonOut.Num(m.Pose.BodyYawDeg))
+                          .Append(",\"head_yaw_deg\":").Append(JsonOut.Num(m.Pose.HeadYawDeg))
+                          .Append(",\"head_pitch_deg\":").Append(JsonOut.Num(m.Pose.HeadPitchDeg))
+                          .Append('}');
+                    }
                     break;
                 case MessageKind.Ack:
                     sb.Append(',');

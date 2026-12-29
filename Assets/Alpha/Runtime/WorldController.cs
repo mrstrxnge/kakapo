@@ -26,6 +26,8 @@ namespace Alpha.Runtime
         public EyeSensor Eyes;
         public ObserverCameraController Observer;
         public PathTrail Trail;
+        public WorldLink Link;
+        private bool Linked => Link != null && Link.Active;
 
         public string WorldId = "alpha01";
         public string LineId = "b1";
@@ -39,7 +41,8 @@ namespace Alpha.Runtime
         public bool FallDetected { get; private set; }
 
         /// <summary>Last persisted world event sequence (starts at -1; seq 0 is the start tick at sim_ms 0).</summary>
-        public long WorldSeq { get; private set; } = -1;
+        private long _worldSeq = -1;
+        public long WorldSeq => Linked && Link.Gate != null ? Link.Gate.LastSeq : _worldSeq;
 
         public int StepsExecuted { get; private set; }
 
@@ -70,8 +73,9 @@ namespace Alpha.Runtime
         /// <summary>One fixed simulation step (also callable directly by tests).</summary>
         public void StepOnce()
         {
+            if (Linked && !Link.CanStep) return;
             Clock.Advance();
-            if (Clock.Step % TickEverySteps == 0) WorldSeq++;
+            if (!Linked && Clock.Step % TickEverySteps == 0) _worldSeq++;
             if (Body != null) Body.Step(SimClock.FixedDt, Clock.SimMs);
             Physics.Simulate(SimClock.FixedDt);
             if (Rig != null)
@@ -91,11 +95,17 @@ namespace Alpha.Runtime
 
         public void StartSimulation()
         {
+            if (Linked) { Link.RequestResume(); return; }
+            StartLocal();
+        }
+
+        internal void StartLocal()
+        {
             if (Running || Stopped) return;
             if (!Started)
             {
                 Started = true;
-                WorldSeq = 0; // start tick at sim_ms 0
+                _worldSeq = 0; // start tick at sim_ms 0
                 if (Rig != null && Rig.LastPose == null) Rig.Measure(0);
             }
             Paused = false;
@@ -103,6 +113,12 @@ namespace Alpha.Runtime
         }
 
         public void Pause()
+        {
+            if (Linked) { Link.RequestPause(); return; }
+            PauseLocal();
+        }
+
+        internal void PauseLocal()
         {
             if (!Running) return;
             Running = false;
@@ -118,6 +134,12 @@ namespace Alpha.Runtime
 
         public void ResumeFromPause()
         {
+            if (Linked) { Link.RequestResume(); return; }
+            ResumeLocal();
+        }
+
+        internal void ResumeLocal()
+        {
             if (!Paused || Stopped) return;
             Paused = false;
             Running = true;
@@ -125,6 +147,11 @@ namespace Alpha.Runtime
 
         public void TogglePause()
         {
+            if (Linked)
+            {
+                if (Running) Link.RequestPause(); else Link.RequestResume();
+                return;
+            }
             if (Running) Pause();
             else if (Paused) ResumeFromPause();
             else if (!Started) StartSimulation();
@@ -133,7 +160,14 @@ namespace Alpha.Runtime
         /// <summary>Ordered stop: no further acceptance, record the actual pose, write the checkpoint.</summary>
         public string Stop()
         {
-            if (Stopped) return CheckpointPath;
+            if (Linked) { Link.RequestStop(); return Link.RunDirectory; }
+            StopLocal();
+            return SaveCheckpoint();
+        }
+
+        internal void StopLocal()
+        {
+            if (Stopped) return;
             Running = false;
             Paused = false;
             Stopped = true;
@@ -144,7 +178,6 @@ namespace Alpha.Runtime
                 Rig.Measure(Clock.SimMs);
                 if (Body != null) Body.AfterMeasure(Rig.LastPose);
             }
-            return SaveCheckpoint();
         }
 
         /// <summary>
@@ -153,6 +186,7 @@ namespace Alpha.Runtime
         /// </summary>
         public string SaveCheckpoint()
         {
+            if (Linked) throw new InvalidOperationException("linked world is restored only from its durable journal");
             var pose = Rig != null ? Rig.LastPose : null;
             var cp = new PoseCheckpoint
             {
@@ -215,6 +249,7 @@ namespace Alpha.Runtime
         public bool LoadCheckpoint(out string error)
         {
             error = null;
+            if (Linked) { error = "linked world restores only from its durable journal"; return false; }
             if (string.IsNullOrEmpty(CheckpointPath) || !File.Exists(CheckpointPath))
             {
                 error = "checkpoint not found";
@@ -261,7 +296,33 @@ namespace Alpha.Runtime
                 });
             }
             Clock.SetStep(cp.SimMs / SimClock.StepMs);
-            WorldSeq = cp.Seq;
+            _worldSeq = cp.Seq;
+            return true;
+        }
+
+        internal bool RestoreLinkedState(Alpha.Contract.WorldMessage record, out string error)
+        {
+            error = null;
+            if (Running || Stopped || Rig == null || Rig.Controller == null || record == null ||
+                record.Pose == null || record.PoseSeq <= 0 || record.SimMs % SimClock.StepMs != 0 ||
+                (Body != null && Body.HasActiveCommand))
+            {
+                error = "no complete, stopped and aligned durable pose";
+                return false;
+            }
+            var p = record.Pose;
+            var feet = new Vector3((float)p.X, (float)p.Y, (float)p.Z);
+            if (!HasGroundBelow(feet)) { error = "durable pose has no ground in this scene"; return false; }
+            Rig.RestorePose(new PoseSample
+            {
+                PoseSeq = record.PoseSeq, SimMs = record.SimMs, Feet = feet,
+                BodyYawDeg = (float)p.BodyYawDeg, HeadYawDeg = (float)p.HeadYawDeg,
+                HeadPitchDeg = (float)p.HeadPitchDeg
+            });
+            Clock.SetStep(record.SimMs / SimClock.StepMs);
+            _worldSeq = record.Seq;
+            Started = true;
+            Paused = true;
             return true;
         }
 

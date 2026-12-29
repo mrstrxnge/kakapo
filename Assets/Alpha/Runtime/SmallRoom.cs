@@ -240,6 +240,7 @@ namespace Alpha.Runtime
 
             var link = root.AddComponent<WorldLink>();
             link.World = world;
+            world.Link = link;
             link.Body = body;
             link.Eyes = sensor;
             link.Rig = rig;
@@ -249,6 +250,7 @@ namespace Alpha.Runtime
             {
                 link.RunDirectory = runDirArg;
                 link.Active = true;
+                link.IsolatedTestMode = true; // explicit isolated run directory only
             }
             refs.Link = link;
 

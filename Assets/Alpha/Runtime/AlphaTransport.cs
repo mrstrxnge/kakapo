@@ -16,8 +16,11 @@ namespace Alpha.Runtime
     public sealed class LoopbackChannel : IDisposable
     {
         public const int MaxFrameBytes = 65536;
+        public const int MaxQueuedFrames = 128;
+        private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
 
-        public bool Connected { get; private set; }
+        private volatile bool _connected;
+        public bool Connected { get => _connected; private set => _connected = value; }
         public string LastError { get; private set; }
         public int DroppedInboundFrames { get; private set; }
         public int OversizeInboundFrames { get; private set; }
@@ -27,9 +30,15 @@ namespace Alpha.Runtime
         private TcpClient _client;
         private NetworkStream _stream;
         private Thread _reader;
-        private readonly ConcurrentQueue<string> _incoming = new ConcurrentQueue<string>();
+        private sealed class Inbound
+        {
+            public readonly ConcurrentQueue<string> Queue = new ConcurrentQueue<string>();
+            public int Count;
+        }
+        private Inbound _inbound = new Inbound();
         private readonly object _writeLock = new object();
-        private volatile bool _closing;
+        private int _connectionEpoch;
+
 
         public bool Connect(string host, int port, int timeoutMs)
         {
@@ -49,9 +58,13 @@ namespace Alpha.Runtime
                 client.NoDelay = true;
                 _client = client;
                 _stream = client.GetStream();
-                _closing = false;
+                _stream.WriteTimeout = Math.Max(1, timeoutMs);
+                int epoch = Interlocked.Increment(ref _connectionEpoch);
+                NetworkStream stream = _stream;
                 Connected = true;
-                _reader = new Thread(ReadLoop) { IsBackground = true, Name = "KakapoLoopbackReader" };
+                var inbound = new Inbound();
+                _inbound = inbound;
+                _reader = new Thread(() => ReadLoop(stream, epoch, inbound)) { IsBackground = true, Name = "KakapoLoopbackReader" };
                 _reader.Start();
                 return true;
             }
@@ -63,51 +76,69 @@ namespace Alpha.Runtime
             }
         }
 
-        private void ReadLoop()
+        private void ReadLoop(NetworkStream stream, int epoch, Inbound inbound)
         {
             var buf = new byte[4096];
-            var line = new MemoryStream();
+            using (var line = new MemoryStream())
             try
             {
-                while (!_closing)
+                while (epoch == Volatile.Read(ref _connectionEpoch))
                 {
-                    int n = _stream.Read(buf, 0, buf.Length);
+                    int n = stream.Read(buf, 0, buf.Length);
                     if (n <= 0) break;
                     BytesReceived += n;
                     for (int i = 0; i < n; i++)
                     {
+                        if (epoch != Volatile.Read(ref _connectionEpoch)) return;
                         byte b = buf[i];
                         if (b == (byte)'\n')
                         {
                             if (line.Length > 0)
                             {
-                                _incoming.Enqueue(Encoding.UTF8.GetString(line.ToArray()));
-                                line.SetLength(0);
+                                string decoded = StrictUtf8.GetString(line.ToArray());
+                                if (Interlocked.Increment(ref inbound.Count) > MaxQueuedFrames)
+                                {
+                                    Interlocked.Decrement(ref inbound.Count);
+                                    DroppedInboundFrames++;
+                                    throw new IOException("inbound frame backlog exceeded");
+                                }
+                                inbound.Queue.Enqueue(decoded);
                             }
+                            line.SetLength(0);
                             continue;
                         }
                         line.WriteByte(b);
-                        if (line.Length > MaxFrameBytes)
+                        if (line.Length >= MaxFrameBytes)
                         {
-                            // bounded framing: oversize frame is discarded, not reassembled
                             OversizeInboundFrames++;
                             DroppedInboundFrames++;
-                            line.SetLength(0);
+                            throw new IOException("inbound frame too large");
                         }
                     }
                 }
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // socket closed / reset
+                if (epoch == Volatile.Read(ref _connectionEpoch))
+                    LastError = "read failed: " + ex.Message;
             }
-            if (!_closing) LastError = LastError ?? "connection closed by peer";
-            Connected = false;
+            finally
+            {
+                if (epoch == Volatile.Read(ref _connectionEpoch))
+                {
+                    LastError = LastError ?? "connection closed by peer";
+                    Connected = false;
+                    try { stream.Dispose(); } catch (Exception) { }
+                }
+            }
         }
 
         public bool TryDequeue(out string line)
         {
-            return _incoming.TryDequeue(out line);
+            var inbound = _inbound;
+            if (!inbound.Queue.TryDequeue(out line)) return false;
+            Interlocked.Decrement(ref inbound.Count);
+            return true;
         }
 
         public bool Send(string line)
@@ -115,7 +146,7 @@ namespace Alpha.Runtime
             if (!Connected || _stream == null) return false;
             try
             {
-                byte[] bytes = Encoding.UTF8.GetBytes(line + "\n");
+                byte[] bytes = StrictUtf8.GetBytes(line + "\n");
                 if (bytes.Length > MaxFrameBytes)
                 {
                     LastError = "outgoing frame too large";
@@ -139,12 +170,17 @@ namespace Alpha.Runtime
 
         public void Disconnect()
         {
-            _closing = true;
+            Interlocked.Increment(ref _connectionEpoch);
             Connected = false;
             try { if (_stream != null) _stream.Dispose(); } catch (Exception) { }
             try { if (_client != null) _client.Close(); } catch (Exception) { }
             _stream = null;
             _client = null;
+            // Do not admit queued messages from a previous socket to a new connection.
+            if (_reader != null && _reader != Thread.CurrentThread)
+                _reader.Join(500);
+            _reader = null;
+            _inbound = new Inbound();
         }
 
         public void Dispose()

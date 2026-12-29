@@ -1,0 +1,65 @@
+# Unabhängige Fundament-Abnahme – 29.12.2026
+Basis: 5f32df0aeb988294a119a9627eebf2bd42f4ddc1. Dieser Zweig ist ein
+**Korrektur- und Prüfstand, noch keine Freigabe zur Übernahme in main.**
+ 
+## Befunde und Änderungen
+- Der Python-Dienst behandelt Session/Generation jetzt als autorisierte
+  Bindung; strikt validierte äußere Replays; ACK mit aktueller Sitzung.
+  Reconciliation vor Ready bestätigt gespeicherten Stand und verifiziert
+  den Präfix, nicht nur seq und Zeit. Begrenztes Framing und Token-Datei.
+- Unity-Kanal verwirft übergroße Frames vollständig durch Socket-Abbruch,
+  begrenzt Inbound-Queue, trennt Socket-Epochen und verwirft alte Nachrichten.
+- WorldLink wartet auf synced statt blind ConfirmReconciled zu rufen.
+  Er persistiert die gemessene Pose auch in Ticks; Welt-Bindung ist dauerhaft.
+  Wiederanlauf stellt letzten bestätigten Zustand wieder her und wartet
+  auf ausdrückliches Resume. Offene unklare Operationen bleiben blockiert.
+- Linked WorldController lässt Physik nur mit zulässigem laufendem Gate zu;
+  Pause entwertet Fenster, Aufnahmen und Verbindung. Fortschritts- oder
+  Speicherfehler sperren. T-Aus unterbricht einen synthetischen Auftrag;
+  T ist nur im expliziten isolierten Modus mit leerem Service-Skript erlaubt.
+- PlayMode-E2E erweitert: vollständige Journalinhalte, Progress und
+  Wiederaufbau der Szene aus bestätigter Pose/Zeit/Seq plus explizites Resume.
+ 
+## Tatsächlich ausgeführte Nachweise (Cloud Linux)
+- Ursprüngliche 83 Python-Tests bestanden. Neuer Stand: 90 Python-Tests,
+  einschließlich strikter Sitzungs-/Generation-Bindung, tatsächlichem
+  Socket-Framing, Sync-Bedingungen, gemessener Tick-Pose und Reload.
+- .NET 8.0.428/Roslyn: originale engine-freie C#-Vertragsdateien,
+  FileWorldJournal und AlphaTransport kompiliert. Reproduzierbarer
+  tools/contract_probe/ContractProbe.csproj führt einen tatsächlichen
+  TCP-Durchstich zum Python-Kindprozess aus: Handshake, durable Accept,
+  synthetisches Resultat, verlorener ACK, **echter Python-Prozess-Kill und
+  Neustart**, frische Bindung, Replay/ACK und vollständige Journalgleichheit.
+  PASS. Dies ist keine Unity-Physik-Abnahme.
+- WorldLink, WorldController, BodyRig, BodyController, SimClock,
+  PoseCheckpoint und TestDriver mit Roslyn gegen minimale Unity-API-
+  Platzhalter kompiliert. Lediglich zusätzlicher C#-Typsyntax-Nachweis,
+  **kein Build gegen echte Unity-Assemblies und kein Metal-Test**.
+ 
+## Vor Merge noch zwingend
+1. Auf dem Mac isolierten Checkout dieses Branchs, Unity Editor öffnen/
+   Compile, vorhandene EditMode/PlayMode/Service prüfen. Builds der
+   tatsächlichen Szene (Factory-Änderung) verifizieren; keine Nutzerkarten
+   neu erzeugen. Den erweiterten E2E-Test überprüfen, bei Fehlern korrigieren.
+2. Echte Player-Prozess-Kills vor Motorstart, während Bewegung,
+   nach Effekt vor Commit, nach Commit vor ACK. Der Prüfharness oben
+   belegt Python-Process-Kill, nicht den Unity-Player-Prozess. Kontrollierte
+   Blockade, keine erneute Bewegung und keine erfundene Erfahrung.
+3. 20-Minuten-Lauf mit RAM/IO/Frame/Journal-Messwerten inklusive Reconnect.
+   Neue Persistenzfelder nur für frische Alpha-Testprofile verwenden; keine
+   stille Migration. Fehlende/inkonsistente Weltbindung sperrt.
+4. Wirklicher begrenzter PNG-Transfer, Bildidentität und Sensorfrische vor
+   Modellintegration beweisen. Momentan sendet observe nur Bildmetadaten.
+5. GUI/Player und Build-Stamp-Check; Doku/T-Matrix aktualisieren, eine
+   unabhängige erneute Freigabe vor Phase C.
+ 
+## Reproduzieren
+```bash
+cd service && python3 -B -m unittest discover -s tests -q
+# Projektwurzel; mit installiertem .NET 8 SDK:
+dotnet run --project tools/contract_probe/ContractProbe.csproj -- "$PWD"
+```
+ 
+Der Probeprozess verwendet ausschließlich temporäre Testverzeichnisse und
+einen lokal gestarteten Python-Dienst. Motorwirkung ist synthetisch und
+ausdrücklich als solche gekennzeichnet.

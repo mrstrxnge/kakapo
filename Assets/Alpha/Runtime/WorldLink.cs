@@ -37,7 +37,7 @@ namespace Alpha.Runtime
         public long WindowMs = 8000;
         public float ReconnectInterval = 0.5f;
         /// <summary>Isolated test mode: synthetic proposals (T) are allowed through the same gate path.</summary>
-        public bool IsolatedTestMode = true;
+        public bool IsolatedTestMode;
 
         public LinkState State { get; private set; } = LinkState.Off;
         public string LastStatus { get; private set; } = "aus";
@@ -45,7 +45,7 @@ namespace Alpha.Runtime
         public WorldGate Gate => _gate;
         public FileWorldJournal Journal => _journal;
         public MonoClock Clock => _clock;
-        public bool AllowSynthetic => IsolatedTestMode;
+        public bool AllowSynthetic => IsolatedTestMode && _syntheticOnly;
         public int BadInboundFrames { get; private set; }
         public int ProtocolErrors { get; private set; }
         public int AcceptedOps { get; private set; }
@@ -56,6 +56,10 @@ namespace Alpha.Runtime
         public int WindowsOpened { get; private set; }
         public string LastProposalSource { get; private set; } = "—";
         public bool OpRunning => _opRunning;
+        public bool CanStep => Active && State == LinkState.Ready && _ch.Connected &&
+            _gate != null && !_gate.Blocked && !_manualPause && !_stopRequested && !_needsExplicitResume &&
+            (_gate.State == GateState.Ready || _gate.State == GateState.AwaitingChoice ||
+             _gate.State == GateState.Executing || _gate.State == GateState.AwaitingAck);
 
         private readonly LoopbackChannel _ch = new LoopbackChannel();
         private MonoClock _clock;
@@ -70,6 +74,17 @@ namespace Alpha.Runtime
         private bool _opRunning;
         private long _lastTickStep = -1;
         private bool _subscribed;
+        private float _handshakeDeadline;
+        private float _nextAckRetry;
+        private bool _syncSent;
+        private bool _manualPause;
+        private bool _stopRequested;
+        private bool _needsExplicitResume;
+        private bool _syntheticOnly;
+        private string _captureSession;
+        private long _captureGeneration;
+        private float _captureDeadline;
+        private PoseSample _windowPose;
 
         public static string RunDirFromArgs()
         {
@@ -89,6 +104,7 @@ namespace Alpha.Runtime
         private void Subscribe()
         {
             if (_subscribed || World == null) return;
+            World.Link = this;
             World.StepCompleted += OnStepCompleted;
             _subscribed = true;
         }
@@ -110,28 +126,41 @@ namespace Alpha.Runtime
             LastError = reason;
             State = LinkState.Blocked;
             LastStatus = "GESPERRT";
-            if (World != null && World.Running) World.Pause();
+            InvalidateObservation();
+            if (World != null && World.Running) World.PauseLocal();
+            _ch.Disconnect();
         }
 
         private void Update()
         {
             if (!Active || World == null) return;
+            Subscribe();
+            if (_stopRequested || _manualPause) return;
             if (string.IsNullOrEmpty(RunDirectory)) RunDirectory = Path.Combine(Application.persistentDataPath, "run");
-            if (World.Running && State != LinkState.Ready) World.Pause();
+            if (World.Running && State != LinkState.Ready) World.PauseLocal();
             if (State == LinkState.Off) State = LinkState.NoService;
 
             if (State == LinkState.Handshaking || State == LinkState.Ready)
             {
                 if (!_ch.Connected) OnLinkLost();
+                else if (State == LinkState.Handshaking && Time.unscaledTime > _handshakeDeadline)
+                    OnLinkLost();
             }
             if (State == LinkState.NoService || State == LinkState.LinkLost) TickReconnect();
 
             string line;
-            while ((State == LinkState.Handshaking || State == LinkState.Ready) && _ch.TryDequeue(out line))
+            while (_ch.Connected && (State == LinkState.Handshaking || State == LinkState.Ready) && _ch.TryDequeue(out line))
             {
                 HandleLine(line);
             }
             if (State != LinkState.Ready || _gate == null) return;
+            if (!_ch.Connected) { OnLinkLost(); return; }
+            if (_gate.Blocked) { Block("Gate: gesperrt"); return; }
+            if (_gate.HasPendingResult && Time.unscaledTime >= _nextAckRetry)
+            {
+                _nextAckRetry = Time.unscaledTime + 1f;
+                SendReplay(_gate.PendingResult);
+            }
 
             if (_gate.State == GateState.AwaitingChoice)
             {
@@ -147,14 +176,18 @@ namespace Alpha.Runtime
             if (_gate.State == GateState.Ready && World.Running && !_awaitingFrame)
             {
                 string fid, ferr;
-                if (Eyes.TryRequest(World.WorldSeq, out fid, out ferr))
+                if (Eyes.TryRequest(_gate.LastSeq, out fid, out ferr))
                 {
                     _awaitingFrame = true;
                     _frameId = fid;
+                    _captureSession = _gate.Session;
+                    _captureGeneration = _gate.Generation;
+                    _captureDeadline = Time.unscaledTime + 5f;
                 }
             }
             if (_awaitingFrame)
             {
+                if (Time.unscaledTime > _captureDeadline) { Block("Augenaufnahme abgelaufen"); return; }
                 EyeSensor.CapturedFrame frame;
                 if (Eyes.TryGetReady(_frameId, out frame))
                 {
@@ -162,14 +195,17 @@ namespace Alpha.Runtime
                     _frameId = null;
                     // A late frame is dropped, never relabelled: it may only open a window while
                     // the world is still Ready and running and the frame itself is valid.
-                    if (State == LinkState.Ready && _gate.State == GateState.Ready && World.Running && frame != null && frame.Ok)
+                    if (State == LinkState.Ready && _gate.State == GateState.Ready && World.Running && frame != null && frame.Ok &&
+                        _captureSession == _gate.Session && _captureGeneration == _gate.Generation && frame.Seq == _gate.LastSeq)
                     {
-                        var snap = new CaptureSnapshot { Frame = frame.FrameId, PoseSeq = frame.PoseSeq, Seq = _gate.LastSeq, SimMs = frame.SimMs };
+                        var snap = new CaptureSnapshot { Frame = frame.FrameId, PoseSeq = frame.PoseSeq, Seq = frame.Seq, SimMs = frame.SimMs,
+                            ImageWidth = frame.Width, ImageHeight = frame.Height };
                         WorldMessage observe;
                         ContractError oerr;
                         if (_gate.OpenWindow(snap, WindowMs, out observe, out oerr))
                         {
                             _windowObserve = observe;
+                            _windowPose = frame.Pose;
                             _windowAnswered = false;
                             WindowsOpened++;
                             SendWorld(observe);
@@ -198,7 +234,7 @@ namespace Alpha.Runtime
 
         private void TickReconnect()
         {
-            if (State == LinkState.Handshaking || State == LinkState.Ready || State == LinkState.Blocked) return;
+            if (_manualPause || _stopRequested || State == LinkState.Handshaking || State == LinkState.Ready || State == LinkState.Blocked) return;
             if (Time.unscaledTime < _nextConnect) return;
             _nextConnect = Time.unscaledTime + ReconnectInterval;
             string infoPath = Path.Combine(RunDirectory, "service.json");
@@ -210,12 +246,14 @@ namespace Alpha.Runtime
             }
             int port;
             string token, profileKey, serr;
-            if (!TryReadServiceInfo(infoPath, out port, out token, out profileKey, out serr))
+            bool syntheticOnly;
+            if (!TryReadServiceInfo(infoPath, out port, out token, out profileKey, out syntheticOnly, out serr))
             {
                 State = LinkState.NoService;
                 LastStatus = "service.json unlesbar: " + serr;
                 return;
             }
+            _syntheticOnly = syntheticOnly;
             if (!_bound)
             {
                 if (!Bind(profileKey, out serr))
@@ -231,6 +269,8 @@ namespace Alpha.Runtime
                 return;
             }
             State = LinkState.Handshaking;
+            _syncSent = false;
+            _handshakeDeadline = Time.unscaledTime + 15f;
             LastStatus = "verbinde …";
             SendCtl("auth", "\"token\":" + JsonOut.Str(token));
         }
@@ -242,9 +282,27 @@ namespace Alpha.Runtime
             {
                 _clock = new MonoClock();
                 string journalPath = Path.Combine(RunDirectory, FileWorldJournal.FileName);
+                string bindingPath = Path.Combine(RunDirectory, "world.binding.json");
+                bool existing = File.Exists(journalPath);
+                string binding = "{\"profile\":" + JsonOut.Str(profileKey) + ",\"world\":" + JsonOut.Str(World.WorldId) +
+                    ",\"revision\":" + JsonOut.Str(Revision) + ",\"line\":" + JsonOut.Str(World.LineId) + "}";
+                if (File.Exists(bindingPath) != existing || (existing && File.ReadAllText(bindingPath) != binding))
+                {
+                    error = "world binding is absent or differs from profile/revision/line; refusing to reset";
+                    return false;
+                }
                 FileWorldJournal opened;
-                if (!FileWorldJournal.Open(journalPath, true, out opened, out error)) return false;
+                if (!FileWorldJournal.Open(journalPath, !existing, out opened, out error)) return false;
                 _journal = opened;
+                if (!existing)
+                {
+                    byte[] bytes = System.Text.Encoding.UTF8.GetBytes(binding);
+                    using (var fs = new FileStream(bindingPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        fs.Write(bytes, 0, bytes.Length);
+                        fs.Flush(true);
+                    }
+                }
                 List<WorldMessage> records = new List<WorldMessage>(opened.LoadedRecords);
                 var cfg = new GateConfig
                 {
@@ -268,6 +326,15 @@ namespace Alpha.Runtime
                         error = "restore refused: " + rerr;
                         return false;
                     }
+                    // Restore the actual last durable state before the link can make observations.
+                    // Unfinished reservations remain blocked; never infer or replay a physical effect.
+                    if (_gate.UnfinishedOp == null && !World.RestoreLinkedState(records[records.Count - 1], out error))
+                    {
+                        _journal.Close();
+                        _journal = null;
+                        return false;
+                    }
+                    _needsExplicitResume = true; // restored process never starts acting automatically
                 }
                 _bound = true;
                 Subscribe();
@@ -275,14 +342,15 @@ namespace Alpha.Runtime
             }
             catch (Exception ex)
             {
+                if (_journal != null) { _journal.Close(); _journal = null; }
                 error = ex.Message;
                 return false;
             }
         }
 
-        private static bool TryReadServiceInfo(string path, out int port, out string token, out string profileKey, out string error)
+        private static bool TryReadServiceInfo(string path, out int port, out string token, out string profileKey, out bool syntheticOnly, out string error)
         {
-            port = 0; token = null; profileKey = null; error = null;
+            port = 0; token = null; profileKey = null; syntheticOnly = false; error = null;
             try
             {
                 JsonValue root;
@@ -296,12 +364,16 @@ namespace Alpha.Runtime
                 if (o == null) { error = "not an object"; return false; }
                 JsonValue v;
                 if (!o.TryGet("port", out v) || !(v is JsonNumber)) { error = "port missing"; return false; }
-                port = (int)((JsonNumber)v).Value;
+                long portValue = IntOf(o, "port", -1);
+                if (portValue < 1 || portValue > 65535) { error = "invalid port"; return false; }
+                port = (int)portValue;
                 if (!o.TryGet("token", out v) || !(v is JsonString)) { error = "token missing"; return false; }
                 token = ((JsonString)v).Value;
                 if (!o.TryGet("profile_key", out v) || !(v is JsonString)) { error = "profile_key missing"; return false; }
                 profileKey = ((JsonString)v).Value;
-                return port > 0 && port < 65536;
+                syntheticOnly = StrOf(o, "proposal_mode") == "synthetic";
+                return port > 0 && port < 65536 && MessageParser.IsValidId(profileKey) &&
+                    token.Length >= 16 && token.Length <= 256;
             }
             catch (Exception ex)
             {
@@ -325,23 +397,24 @@ namespace Alpha.Runtime
                     _windowAnswered = false;
                 }
             }
-            _awaitingFrame = false;
-            _frameId = null;
-            if (World.Running) World.Pause();          // interrupts a running command with a real outcome
+            InvalidateObservation();
+            if (World.Running) World.PauseLocal();          // interrupts a running command with a real outcome
             UpdateOpExecution();                       // finalize honestly from the measured outcome
             ContractError derr;
             _gate.Disconnect(out derr);
+            if (_gate.Blocked) { Block("Abgleich nach Fehler gesperrt"); return; }
             _nextConnect = Time.unscaledTime + ReconnectInterval;
         }
 
         private void SendCtl(string ctl, string extra = null)
         {
-            _ch.Send("{\"ctl\":" + JsonOut.Str(ctl) + (string.IsNullOrEmpty(extra) ? "" : "," + extra) + "}");
+            if (!_ch.Send("{\"ctl\":" + JsonOut.Str(ctl) + (string.IsNullOrEmpty(extra) ? "" : "," + extra) + "}"))
+                _ch.Disconnect();
         }
 
         private void SendWorld(WorldMessage message)
         {
-            _ch.Send(MessageWriter.ToJson(message));
+            if (!_ch.Send(MessageWriter.ToJson(message))) _ch.Disconnect();
         }
 
         private void SendReplay(WorldMessage record)
@@ -350,11 +423,11 @@ namespace Alpha.Runtime
             var replay = new WorldMessage
             {
                 Kind = MessageKind.Replay,
-                Session = record.Session,
-                World = record.World,
-                Revision = record.Revision,
-                Line = record.Line,
-                Generation = record.Generation,
+                Session = _gate.Session,
+                World = _gate.Config.World,
+                Revision = _gate.Config.Revision,
+                Line = _gate.Config.Line,
+                Generation = _gate.Generation,
                 Record = record.Clone(),
             };
             SendWorld(replay);
@@ -431,19 +504,23 @@ namespace Alpha.Runtime
                 if (offerObj == null) { BadInboundFrames++; return; }
                 HandleHello(offerObj);
             }
+            else if (ctl == "synced")
+            {
+                HandleSynced(frame);
+            }
             else if (ctl == "error")
             {
                 JsonValue ev;
                 string err = frame.TryGet("error", out ev) && ev is JsonString ? ((JsonString)ev).Value : "service error";
                 ProtocolErrors++;
                 LastError = err;
-                if (err.StartsWith("journal", StringComparison.Ordinal)) Block("Dienst: " + err);
+                Block("Dienst: " + err);
             }
         }
 
         private void HandleHello(JsonObject offerObj)
         {
-            if (_gate == null || State == LinkState.Blocked) return;
+            if (_gate == null || State != LinkState.Handshaking || _syncSent) return;
             if (_gate.State != GateState.Disconnected)
             {
                 ProtocolErrors++;
@@ -470,34 +547,79 @@ namespace Alpha.Runtime
                 Block("Handshake: " + why);
                 return;
             }
-            for (int i = 0; i < outcome.Replays.Count; i++) SendWorld(outcome.Replays[i]);
+            SendCtl("begin", BindingFields());
+            // Verify the complete prefix; equality of seq/time/open-op alone cannot prove
+            // that a service's prior history has the same content. Duplicate durable events
+            // are idempotent and any differing content locks the receiver.
+            var all = _gate.Journal;
+            for (int i = 0; i < all.Count && _ch.Connected; i++) SendReplay(all[i]);
+            _syncSent = true;
+            SendCtl("sync", BindingFields() + ",\"processed_seq\":" + JsonOut.Int(_gate.LastSeq) +
+                ",\"sim_ms\":" + JsonOut.Int(_gate.LastSimMs) + ",\"open_op\":" +
+                (_gate.UnfinishedOp == null ? "null" : JsonOut.Str(_gate.UnfinishedOp)));
+        }
+
+        private string BindingFields()
+        {
+            return "\"session\":" + JsonOut.Str(_gate.Session) + ",\"generation\":" + JsonOut.Int(_gate.Generation);
+        }
+
+        private void HandleSynced(JsonObject message)
+        {
+            if (State != LinkState.Handshaking || !_syncSent || _gate == null ||
+                StrOf(message, "session") != _gate.Session || IntOf(message, "generation", -1) != _gate.Generation ||
+                IntOf(message, "processed_seq", -2) != _gate.LastSeq || IntOf(message, "sim_ms", -1) != _gate.LastSimMs ||
+                NullableStrOf(message, "open_op") != _gate.UnfinishedOp)
+            {
+                Block("Dienst hat den persistenten Stand nicht bestätigt");
+                return;
+            }
             ContractError cerr;
             if (!_gate.ConfirmReconciled(out cerr))
             {
-                // e.g. an accepted operation from a crashed run is still open: locked, no fabricated result
                 SendCtl("blocked", "\"error\":" + JsonOut.Str(cerr.ToString()));
-                Block("offene Operation: " + cerr);
+                Block("Abgleich gesperrt: " + cerr);
                 return;
             }
             if (_gate.LastSeq < 0)
             {
-                // start tick seq 0 at sim_ms 0 (first persisted event of the line)
                 WorldMessage startTick;
-                ContractError terr;
-                if (_gate.AppendTick(0, out startTick, out terr)) SendReplay(startTick);
+                ContractError terr = default;
+                if (Rig == null || Rig.LastPose == null || !_gate.AppendTick(0, Rig.LastPose.PoseSeq, PoseOf(Rig.LastPose), out startTick, out terr))
+                {
+                    Block("Start-Tick nicht gespeichert: " + terr);
+                    return;
+                }
+                SendCtl("ready", BindingFields());
+                SendReplay(startTick);
             }
-            SendCtl("ready", "\"session\":" + JsonOut.Str(_gate.Session) + ",\"generation\":" + JsonOut.Int(_gate.Generation));
+            else
+            {
+                SendCtl("ready", BindingFields());
+            }
+            if (!_ch.Connected) { OnLinkLost(); return; }
             State = LinkState.Ready;
             LastStatus = "verbunden";
             LastError = null;
-            if (!World.Started) World.StartSimulation();
-            else if (World.Paused && !World.Stopped) World.ResumeFromPause();
+            _nextAckRetry = 0f;
+            if (_gate.IsPaused || _needsExplicitResume) return;
+            if (!World.Started) World.StartLocal();
+            else if (World.Paused && !World.Stopped) World.ResumeLocal();
         }
 
         // ------------------------------------------------------------------ decision / execution
 
         private void HandlePropose(WorldMessage proposal, bool synthetic)
         {
+            if (State != LinkState.Ready || !World.Running || !_ch.Connected || _gate.Blocked)
+                return;
+            if (_gate.State == GateState.AwaitingChoice && !SamePhysicalPose(_windowPose, Rig != null ? Rig.LastPose : null))
+            {
+                ContractError closed;
+                _gate.CloseWindowWithoutProposal(out closed);
+                InvalidateObservation();
+                return;
+            }
             ContractError err;
             ProposalDisposition disp = _gate.ReceivePropose(proposal, out err);
             if (disp == ProposalDisposition.Accepted)
@@ -507,8 +629,12 @@ namespace Alpha.Runtime
                 if (synthetic) { SyntheticProposals++; LastProposalSource = "TESTTREIBER (synthetisch)"; }
                 else { ServiceProposals++; LastProposalSource = "Dienst"; }
                 // the gate persisted the accept reservation before returning Accepted: forward it now
-                var journal = _gate.Journal;
-                if (journal.Count > 0) SendReplay(journal[journal.Count - 1]);
+                SendReplay(_gate.LastRecord);
+                if (!_ch.Connected)
+                {
+                    Block("Accept gespeichert, Verbindungsabbruch vor Motorstart");
+                    return;
+                }
                 BodyCommand cmd = ToCommand(proposal.Action);
                 string berr;
                 if (cmd.Kind != BodyCommandKind.None && Body.TryStart(cmd, out berr))
@@ -524,6 +650,7 @@ namespace Alpha.Runtime
             else if (disp == ProposalDisposition.Rejected)
             {
                 ProtocolErrors++;
+                if (_gate.Blocked) Block("Vorschlag abgewiesen: " + err);
             }
         }
 
@@ -532,7 +659,7 @@ namespace Alpha.Runtime
         {
             error = null;
             if (!AllowSynthetic) { error = "synthetische Vorschläge nur im isolierten Testmodus"; return false; }
-            if (State != LinkState.Ready || _gate == null) { error = "Link nicht bereit"; return false; }
+            if (State != LinkState.Ready || _gate == null || !World.Running || !_ch.Connected || _gate.Blocked) { error = "Link nicht bereit"; return false; }
             if (_gate.State != GateState.AwaitingChoice || _windowObserve == null || _windowAnswered)
             {
                 error = "kein offenes Fenster";
@@ -554,7 +681,9 @@ namespace Alpha.Runtime
                 Action = action.Clone(),
             };
             _windowAnswered = true;
+            int before = AcceptedOps;
             HandlePropose(proposal, true);
+            if (AcceptedOps == before) { error = "Vorschlag abgelehnt"; return false; }
             return true;
         }
 
@@ -580,15 +709,19 @@ namespace Alpha.Runtime
                 if (Body.TryTakeOutcome(out oc) && oc.Kind != BodyCommandKind.None)
                 {
                     FinishOp(oc);
+                    if (State != LinkState.Ready) return;
                 }
             }
-            long steps = World.StepsExecuted;
+            long steps = World.Clock.Step;
             if (steps != _lastTickStep && steps % WorldController.TickEverySteps == 0)
             {
                 _lastTickStep = steps;
                 WorldMessage tick;
                 ContractError terr;
-                if (_gate.AppendTick(World.Clock.SimMs, out tick, out terr)) SendReplay(tick);
+                PoseSample pose = Rig != null ? Rig.LastPose : null;
+                if (pose == null) { Block("Keine gemessene Pose für Tick"); return; }
+                if (_gate.AppendTick(World.Clock.SimMs, pose.PoseSeq, PoseOf(pose), out tick, out terr)) SendReplay(tick);
+                else { Block("Tick nicht gespeichert: " + terr); return; }
                 if (_opRunning && _gate.State == GateState.Executing)
                 {
                     WorldMessage progress;
@@ -604,6 +737,7 @@ namespace Alpha.Runtime
                     {
                         SendReplay(progress);
                     }
+                    else { Block("Fortschritt nicht gespeichert: " + perr); return; }
                 }
             }
         }
@@ -622,13 +756,16 @@ namespace Alpha.Runtime
         {
             _opRunning = false;
             if (_gate == null) return;
-            string status = outcome != null ? outcome.Status : "aborted";
-            if (status != "applied" && status != "no_effect" && status != "aborted") status = "aborted";
-            var sensed = new Sensed { Contact = false, Load = "none" };
+            string status = outcome != null ? outcome.Status : null;
+            if (status != "applied" && status != "no_effect" && status != "aborted")
+            {
+                Block("Kein eindeutig gemessenes Motorergebnis");
+                return;
+            }
+            var sensed = new Sensed { Load = "none" };
             PoseSample p = Rig != null ? Rig.LastPose : null;
-            PoseFact pose = p != null
-                ? new PoseFact { X = p.Feet.x, Y = p.Feet.y, Z = p.Feet.z, BodyYawDeg = p.BodyYawDeg, HeadYawDeg = p.HeadYawDeg, HeadPitchDeg = p.HeadPitchDeg }
-                : null;
+            if (p == null) { Block("Keine gemessene Endpose"); return; }
+            PoseFact pose = PoseOf(p);
             WorldMessage result;
             ContractError err;
             long simMs = World.Clock.SimMs;
@@ -641,8 +778,82 @@ namespace Alpha.Runtime
             else
             {
                 ProtocolErrors++;
-                LastError = "complete: " + err;
+                Block("Ergebnis nicht gespeichert: " + err);
             }
+        }
+
+        private static PoseFact PoseOf(PoseSample p)
+        {
+            return new PoseFact { X = p.Feet.x, Y = p.Feet.y, Z = p.Feet.z,
+                BodyYawDeg = p.BodyYawDeg, HeadYawDeg = p.HeadYawDeg, HeadPitchDeg = p.HeadPitchDeg };
+        }
+
+        private void InvalidateObservation()
+        {
+            if (Eyes != null) Eyes.CancelPending();
+            _awaitingFrame = false;
+            _frameId = null;
+            _windowObserve = null;
+            _windowPose = null;
+            _windowAnswered = false;
+        }
+
+        private static bool SamePhysicalPose(PoseSample a, PoseSample b)
+        {
+            if (a == null || b == null) return false;
+            return (a.Feet - b.Feet).sqrMagnitude <= 1e-6f &&
+                Mathf.Abs(Mathf.DeltaAngle(a.BodyYawDeg, b.BodyYawDeg)) <= 0.1f &&
+                Mathf.Abs(a.HeadYawDeg - b.HeadYawDeg) <= 0.1f &&
+                Mathf.Abs(a.HeadPitchDeg - b.HeadPitchDeg) <= 0.1f;
+        }
+
+        public void CancelSynthetic()
+        {
+            if (_opRunning && LastProposalSource == "TESTTREIBER (synthetisch)") RequestPause();
+        }
+
+        public void RequestPause()
+        {
+            if (!Active || _manualPause || _stopRequested) return;
+            _manualPause = true; // blocks physics before the next step
+            InvalidateObservation();
+            _ch.Disconnect(); // new session after explicit Resume; no stale control messages
+            ContractError err;
+            if (_gate != null && _gate.State != GateState.Disconnected && _gate.State != GateState.Reconciling &&
+                _gate.State != GateState.Locked && _gate.State != GateState.Stopped)
+                _gate.Pause(out err);
+            World.PauseLocal();
+            UpdateOpExecution();
+            if (_gate != null && _gate.State != GateState.Disconnected)
+                _gate.Disconnect(out err);
+            if (State != LinkState.Blocked) { State = LinkState.LinkLost; LastStatus = "pausiert"; }
+        }
+
+        public void RequestResume()
+        {
+            if (!Active || _stopRequested || State == LinkState.Blocked) return;
+            ContractError err;
+            if (_gate != null && _gate.State == GateState.Disconnected && !_gate.AuthorizeResumeWhileDisconnected(out err))
+            {
+                Block("Resume gesperrt: " + err);
+                return;
+            }
+            _manualPause = false;
+            _needsExplicitResume = false;
+            _nextConnect = 0f;
+            if (State == LinkState.Ready && _gate != null && !_gate.IsPaused && !_gate.Blocked)
+            {
+                if (!World.Started) World.StartLocal();
+                else World.ResumeLocal();
+            }
+        }
+
+        public void RequestStop()
+        {
+            if (_stopRequested) return;
+            RequestPause();
+            _stopRequested = true;
+            World.StopLocal();
         }
 
         // ------------------------------------------------------------------ small JSON helpers
@@ -664,7 +875,14 @@ namespace Alpha.Runtime
         private static long IntOf(JsonObject o, string key, long fallback)
         {
             JsonValue v;
-            if (o.TryGet(key, out v) && v is JsonNumber) return (long)((JsonNumber)v).Value;
+            if (o.TryGet(key, out v) && v is JsonNumber)
+            {
+                var n = (JsonNumber)v;
+                long parsed;
+                if (n.IsInteger && long.TryParse(n.Raw, System.Globalization.NumberStyles.AllowLeadingSign,
+                    System.Globalization.CultureInfo.InvariantCulture, out parsed) &&
+                    parsed >= -1 && parsed <= ContractLimits.MaxSafeInteger) return parsed;
+            }
             return fallback;
         }
 

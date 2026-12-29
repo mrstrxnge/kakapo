@@ -205,6 +205,8 @@ def message_to_dict(m: Message) -> dict:
                  pose_seq=m.pose_seq, sensed=_sensed_to_dict(m.sensed))
     elif m.kind == "tick":
         d.update(seq=m.seq, sim_ms=m.sim_ms, from_ms=m.from_ms)
+        if m.pose is not None:
+            d.update(pose_seq=m.pose_seq, pose=_pose_to_dict(m.pose))
     elif m.kind == "ack":
         d.update(op=m.op, seq=m.seq)
     elif m.kind == "reconcile":
@@ -376,7 +378,7 @@ SPECIFIC_FIELDS = {
     "result": ("frame", "op", "seq", "status", "sim_ms", "sensed", "pose_seq", "base_seq",
                "from_ms", "pose"),
     "progress": ("frame", "op", "seq", "sim_ms", "from_ms", "pose_seq", "sensed"),
-    "tick": ("seq", "sim_ms", "from_ms"),
+    "tick": ("seq", "sim_ms", "from_ms", "pose", "pose_seq"),
     "ack": ("op", "seq"),
     "reconcile": ("after_seq", "op"),
     "replay": ("record",),
@@ -475,6 +477,11 @@ def _parse_message_value(root, embedded: bool = False) -> Message:
         m.from_ms = r.req_int("from_ms", 0, MAX_SAFE_INTEGER)
         if m.from_ms > m.sim_ms:
             r.bad_value("from_ms must not exceed sim_ms")
+        if ("pose" in root) != ("pose_seq" in root):
+            r.bad_value("tick requires pose and pose_seq together")
+        if "pose" in root:
+            m.pose = _parse_pose(r, "pose")
+            m.pose_seq = r.req_int("pose_seq", 1, MAX_SAFE_INTEGER)
     elif kind == "ack":
         m.op = r.req_id("op")
         m.seq = r.req_int("seq", 0, MAX_SAFE_INTEGER)

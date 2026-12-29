@@ -680,6 +680,7 @@ namespace Alpha.Tests.PlayMode
                 }
                 Assert.IsTrue(sawTick0, "world journal has no start tick");
                 Assert.IsTrue(sawAccept, "world journal has no accept record");
+                Assert.IsTrue(sawProgress, "world journal has no progress record");
                 Assert.IsTrue(sawResult, "world journal has no result");
                 Assert.IsTrue(sawResultPose || link.CompletedOps < 1, "result carries no pose");
 
@@ -695,8 +696,33 @@ namespace Alpha.Tests.PlayMode
                     ContractError perr;
                     Assert.IsTrue(MessageParser.TryParse(plines[i], out pm, out perr), "python journal line " + i + ": " + perr);
                     Assert.AreEqual(worldRecords[i].Seq, pm.Seq, "seq mismatch at " + i);
-                    Assert.AreEqual(worldRecords[i].Kind, pm.Kind, "kind mismatch at " + i);
+                    Assert.AreEqual(MessageWriter.ToJson(worldRecords[i]), MessageWriter.ToJson(pm), "complete record mismatch at " + i);
                 }
+                _refs.World.Pause();
+                var savedRecords = link.Journal.SnapshotRecords();
+                WorldMessage last = savedRecords[savedRecords.Count - 1];
+                Assert.IsNotNull(last.Pose, "linked journal must persist the actual pose at its last durable boundary");
+                long savedSeq = last.Seq;
+                long savedMs = last.SimMs;
+                float savedZ = (float)last.Pose.Z;
+                // Recreate Unity world while keeping the real Python process and durable files.
+                UnityEngine.Object.DestroyImmediate(_refs.Root);
+                _refs = SmallRoom.Build();
+                link = _refs.Link;
+                link.RunDirectory = runDir;
+                link.Active = true;
+                wait = 0f;
+                while (link.State != WorldLink.LinkState.Ready && wait < 15f) { wait += Time.unscaledDeltaTime; yield return null; }
+                Assert.AreEqual(WorldLink.LinkState.Ready, link.State, "cold restore link: " + link.LastError);
+                Assert.IsFalse(_refs.World.Running, "restored instance must wait for explicit resume");
+                Assert.AreEqual(savedSeq, link.Gate.LastSeq);
+                Assert.AreEqual(savedMs, _refs.World.Clock.SimMs);
+                Assert.AreEqual(savedZ, _refs.Rig.LastPose.Feet.z, 0.001f);
+                _refs.World.ResumeFromPause();
+                wait = 0f;
+                while (link.CompletedOps < 1 && wait < 15f) {wait += Time.unscaledDeltaTime; yield return null;}
+                Assert.GreaterOrEqual(link.CompletedOps, 1, "resume did not execute new op");
+                Assert.Greater(link.Gate.LastSeq, savedSeq, "new operation did not extend original line");
                 _refs.World.Pause();
             }
             finally

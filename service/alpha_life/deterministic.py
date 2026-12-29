@@ -3,7 +3,10 @@
 Speaks newline-delimited JSON on 127.0.0.1 (see docs/TRANSPORT.md):
   client -> {"ctl":"auth","token":...}                     (must be the first line)
   server -> {"ctl":"hello","offer":{...HandshakeOffer...}}
-  client -> {"ctl":"ready","session":S,"generation":G}     (after gate.ConfirmReconciled)
+  client -> {"ctl":"begin","session":S,"generation":G}     (before historical replays)
+  client -> {"ctl":"sync", ...confirmed target...}
+  server -> {"ctl":"synced", ...durable journal state...}
+  client -> {"ctl":"ready","session":S,"generation":G}     (after checked sync)
   client -> {"type":"observe"|"replay", ...}               (WorldMessage objects)
   server -> {"type":"reconcile"|"propose"|"ack", ...}      (WorldMessage objects)
   server -> {"ctl":"error","error":"..."}                  (journal/protocol failure)
@@ -25,6 +28,7 @@ from pathlib import Path
 
 from . import contract
 from .journal import LifeJournal, JournalError
+from .strict_json import parse_json, ContractError
 
 MAX_LINE = 65536
 CTL = "ctl"
@@ -78,6 +82,7 @@ class DeterministicService:
         self.session = None
         self.generation = None
         self.errors = 0
+        self.phase = "unbound"
 
     # ------------------------------------------------------------------ frames
 
@@ -105,44 +110,78 @@ class DeterministicService:
                 "line": self.journal.line or self.line,
                 "generation": generation}
 
-    def on_ready(self, session: str, generation: int):
-        """Returns the reconcile request (service pulls anything it missed)."""
+    def _check_binding(self, session, generation):
+        if self.phase == "unbound" or type(generation) is not int or session != self.session or generation != self.generation:
+            raise ValueError("stale or unbound session/generation")
+
+    def on_begin(self, session, generation):
+        if self.phase != "unbound":
+            raise ValueError("connection already bound")
+        if not contract.is_valid_id(session) or type(generation) is not int or not 1 <= generation <= contract.MAX_SAFE_INTEGER:
+            raise ValueError("invalid session or generation")
+        if self.journal.locked:
+            raise JournalError("journal is locked")
         self.session = session
         self.generation = generation
-        msg = self._header("reconcile", session, generation)
-        msg["after_seq"] = self.journal.last_seq
-        return [msg]
+        self.phase = "reconciling"
+
+    def on_sync(self, session, generation, processed_seq, sim_ms, open_op):
+        self._check_binding(session, generation)
+        if self.phase != "reconciling" or self.journal.locked:
+            raise ValueError("sync outside permitted reconciliation")
+        offer = self.make_offer()
+        if type(processed_seq) is not int or type(sim_ms) is not int or (
+            processed_seq, sim_ms, open_op
+        ) != (offer["processed_seq"], offer["sim_ms"], offer["open_op"]):
+            raise ValueError("sync target differs from durable journal")
+        self.phase = "synced"
+        return {"ctl": "synced", "session": session, "generation": generation,
+                "processed_seq": processed_seq, "sim_ms": sim_ms, "open_op": open_op}
+
+    def on_ready(self, session: str, generation: int):
+        self._check_binding(session, generation)
+        if self.phase != "synced" or self.journal.locked or self.make_offer()["open_op"] is not None:
+            raise ValueError("ready without completed reconciliation")
+        self.phase = "ready"
+        return []
 
     def on_world_message(self, obj: dict, session: str | None, generation: int | None):
-        """Applies a WorldMessage (observe | replay) and returns messages to send back."""
-        kind = obj.get("type")
-        if kind == "observe":
-            if obj.get("session") is not None:
-                self.session = obj["session"]
-                self.generation = obj["generation"]
-            return self._propose_for(obj)
-        if kind == "replay":
-            record = obj.get("record")
-            if not isinstance(record, dict):
-                raise ValueError("replay without record")
-            msg = contract.parse_message(json.dumps(record, separators=(",", ":")))
+        """Validate the complete current envelope; historical record keeps its provenance."""
+        self._check_binding(session, generation)
+        try:
+            msg = contract.parse_message(json.dumps(obj, separators=(",", ":"), allow_nan=False))
+        except ContractError as exc:
+            raise ValueError(f"invalid world message: {exc}") from exc
+        self._check_binding(msg.session, msg.generation)
+        expected = (self.journal.world or self.world, self.journal.revision or self.revision,
+                    self.journal.line or self.line)
+        if (msg.world, msg.revision, msg.line) != expected:
+            raise ValueError("foreign world binding")
+        if msg.kind == "observe":
+            if self.phase != "ready" or self.journal.locked:
+                raise ValueError("observe before ready")
+            if msg.seq != self.journal.last_seq:
+                raise ValueError("observe refers to a different journal sequence")
+            return self._propose_for(contract.message_to_dict(msg))
+        if msg.kind == "replay":
+            if self.phase not in ("reconciling", "ready"):
+                raise ValueError("replay outside permitted phase")
+            record = msg.record
             try:
-                outcome = self.journal.apply_world_event(msg)
-            except JournalError as exc:
+                self.journal.apply_world_event(record)
+            except JournalError:
                 self.errors += 1
                 raise
-            out = []
-            if msg.kind == "result":
-                if self._drop_acks_left > 0:
-                    self._drop_acks_left -= 1  # simulated lost ACK: no ack is sent
-                else:
-                    ack = self._header("ack", msg.session, msg.generation)
-                    ack["op"] = msg.op
-                    ack["seq"] = msg.seq
-                    self.journal.apply_ack(json.dumps(ack, separators=(",", ":")))
-                    out.append(ack)
-            return out
-        raise ValueError("unexpected world message type %r" % kind)
+            if record.kind != "result" or self.phase != "ready":
+                return []  # no ACK before Unity has completed reconciliation
+            if self._drop_acks_left > 0:
+                self._drop_acks_left -= 1
+                return []
+            ack = self._header("ack", self.session, self.generation)
+            ack["op"], ack["seq"] = record.op, record.seq
+            self.journal.apply_ack(json.dumps(ack, separators=(",", ":")))
+            return [ack]
+        raise ValueError("unexpected world message type %r" % msg.kind)
 
     def _propose_for(self, observe: dict):
         if not self.script:
@@ -168,10 +207,12 @@ class DeterministicService:
         while True:
             idx = buf.find(b"\n")
             if idx >= 0:
+                if idx + 1 > MAX_LINE:
+                    return None
                 line = bytes(buf[:idx])
                 del buf[:idx + 1]
                 return line
-            if len(buf) > MAX_LINE:
+            if len(buf) >= MAX_LINE:
                 return None  # oversize framing: drop the connection, fresh reconnect re-handshakes
             chunk = conn.recv(4096)
             if not chunk:
@@ -183,6 +224,7 @@ class DeterministicService:
         buf = bytearray()
         conn.settimeout(0.5)
         authed = False
+        self.phase, self.session, self.generation = "unbound", None, None
         try:
             while stop_event is None or not stop_event.is_set():
                 try:
@@ -196,16 +238,20 @@ class DeterministicService:
                 if not line:
                     continue
                 try:
-                    obj = json.loads(line.decode("utf-8"))
+                    raw = line.decode("utf-8", errors="strict")
+                    parse_json(raw)  # rejects duplicate keys, nonfinite numbers and excessive depth
+                    obj = json.loads(raw)
                 except Exception:  # malformed transport frame: controlled rejection, no effect
                     self.errors += 1
                     conn.sendall(_encode({"ctl": "error", "error": "malformed frame"}))
-                    continue
+                    return
                 if not isinstance(obj, dict):
                     self.errors += 1
                     continue
                 if not authed:
-                    if obj.get(CTL) == "auth" and (not self.token_required or obj.get("token") == self.token):
+                    if (set(obj) == {CTL, "token"} and obj.get(CTL) == "auth"
+                            and isinstance(obj.get("token"), str)
+                            and (not self.token_required or secrets.compare_digest(obj["token"].encode(), self.token.encode()))):
                         authed = True
                         conn.sendall(_encode({"ctl": "hello", "offer": self.make_offer()}))
                     else:
@@ -215,29 +261,35 @@ class DeterministicService:
                     continue
                 ctl = obj.get(CTL)
                 try:
-                    if ctl == "hello_request":
-                        conn.sendall(_encode({"ctl": "hello", "offer": self.make_offer()}))
+                    if ctl == "begin" and set(obj) == {CTL, "session", "generation"}:
+                        self.on_begin(obj["session"], obj["generation"])
                         continue
-                    if ctl == "ready":
-                        for msg in self.on_ready(obj.get("session"), obj.get("generation")):
-                            conn.sendall(_encode(msg))
+                    if ctl == "sync" and set(obj) == {CTL, "session", "generation", "processed_seq", "sim_ms", "open_op"}:
+                        conn.sendall(_encode(self.on_sync(obj["session"], obj["generation"],
+                                                        obj["processed_seq"], obj["sim_ms"], obj["open_op"])))
                         continue
-                    if ctl == "reconcile" or ctl == "ping":
+                    if ctl == "ready" and set(obj) == {CTL, "session", "generation"}:
+                        self.on_ready(obj["session"], obj["generation"])
                         continue
-                    if "type" in obj:
+                    if ctl == "blocked" and set(obj) == {CTL, "error"}:
+                        return
+                    if "type" in obj and CTL not in obj:
                         for msg in self.on_world_message(obj, self.session, self.generation):
                             conn.sendall(_encode(msg))
                         continue
-                    conn.sendall(_encode({"ctl": "error", "error": "unknown frame"}))
+                    raise ValueError("unknown control frame")
                 except JournalError as exc:
                     self.session = None
                     conn.sendall(_encode({"ctl": "error", "error": "journal: %s" % exc}))
+                    return
                 except (ValueError, KeyError, TypeError) as exc:
                     self.errors += 1
                     conn.sendall(_encode({"ctl": "error", "error": "bad message: %s" % exc}))
+                    return
         except OSError:
             return
         finally:
+            self.phase, self.session, self.generation = "unbound", None, None
             try:
                 conn.close()
             except OSError:
@@ -253,9 +305,14 @@ class DeterministicService:
         srv.listen(4)
         srv.settimeout(0.25)
         port = srv.getsockname()[1]
-        info = {"port": port, "token": self.token, "pid": os.getpid(), "profile_key": self.journal.profile_key}
-        tmp = rundir / "service.json.tmp"
-        tmp.write_text(json.dumps(info))
+        info = {"port": port, "token": self.token, "pid": os.getpid(), "profile_key": self.journal.profile_key,
+                "proposal_mode": "service" if self.script else "synthetic"}
+        tmp = rundir / ("service.json." + secrets.token_hex(8) + ".tmp")
+        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(info, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, rundir / "service.json")
         if ready_callback is not None:
             ready_callback(port)
