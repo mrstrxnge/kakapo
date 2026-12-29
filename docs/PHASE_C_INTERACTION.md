@@ -72,7 +72,7 @@ bash tools/run_service_tests.sh
 bash tools/run_editmode_tests.sh
 bash tools/run_playmode_tests.sh
 bash tools/build_player.sh
-python3 -B tools/player_probe.py --seconds 1200 --reconnect
+python3 -B tools/player_probe.py --seconds 1200 --reconnect  # allgemeine Probe; aktives C1-Stressrezept siehe Abnahme
 python3 -B tools/player_storage_probe.py
 KAKAPO_DEVELOPMENT_AUDIT=1 bash tools/build_player.sh
 python3 -B tools/player_crash_probe.py
@@ -117,5 +117,5 @@ Credits.
 - Storage-Fault/Crash-Regressionsproben und Langlauf auf dem tatsächlichen
   neuen Release-Build.
 
-Die Abnahmeprotokolle werden separat dokumentiert. Keine Aussage über
+Die vollständige [C1-Abnahme](PHASE_C_ACCEPTANCE.md) ist separat dokumentiert. Keine Aussage über
 unbegrenzte, komplexe dynamische Karten oder reale Modellentscheidungen.
