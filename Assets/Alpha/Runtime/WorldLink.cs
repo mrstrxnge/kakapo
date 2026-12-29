@@ -101,6 +101,20 @@ namespace Alpha.Runtime
             if (World != null) Subscribe();
         }
 
+        // The serialized scene is loaded directly by the Player; SmallRoom.Build is
+        // an Editor/test factory, not a runtime entry point. Apply launch arguments here.
+        private void Start()
+        {
+            string explicitRun = RunDirFromArgs();
+            if (!string.IsNullOrEmpty(explicitRun))
+            {
+                RunDirectory = explicitRun;
+                Active = true;
+                IsolatedTestMode = true;
+            }
+            Subscribe();
+        }
+
         private void Subscribe()
         {
             if (_subscribed || World == null) return;
@@ -585,6 +599,9 @@ namespace Alpha.Runtime
             {
                 WorldMessage startTick;
                 ContractError terr = default;
+                // LastPose is not serialized. Measure the actual freshly loaded scene
+                // before committing the initial tick (never for a restored journal).
+                if (Rig != null && Rig.LastPose == null) Rig.Measure(0);
                 if (Rig == null || Rig.LastPose == null || !_gate.AppendTick(0, Rig.LastPose.PoseSeq, PoseOf(Rig.LastPose), out startTick, out terr))
                 {
                     Block("Start-Tick nicht gespeichert: " + terr);

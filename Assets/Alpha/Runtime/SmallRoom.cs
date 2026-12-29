@@ -245,13 +245,6 @@ namespace Alpha.Runtime
             link.Eyes = sensor;
             link.Rig = rig;
             link.Revision = "r1";
-            string runDirArg = WorldLink.RunDirFromArgs();
-            if (!string.IsNullOrEmpty(runDirArg))
-            {
-                link.RunDirectory = runDirArg;
-                link.Active = true;
-                link.IsolatedTestMode = true; // explicit isolated run directory only
-            }
             refs.Link = link;
 
             var driver = root.AddComponent<TestDriver>();

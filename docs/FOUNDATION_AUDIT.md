@@ -63,3 +63,23 @@ dotnet run --project tools/contract_probe/ContractProbe.csproj -- "$PWD"
 Der Probeprozess verwendet ausschließlich temporäre Testverzeichnisse und
 einen lokal gestarteten Python-Dienst. Motorwirkung ist synthetisch und
 ausdrücklich als solche gekennzeichnet.
+
+## Mac-Abnahme 29.12.2026 (6000.7.1f1, Apple M4 Pro / Metal)
+- Checkout 17c0a2d: 65/65 EditMode, 23/23 echte Metal-PlayMode (inklusive
+  erweitertem Python-E2E), 90/90 Python. Tatsächlicher Standalone-Build
+  erfolgreich, 75.638.003 Bytes, sauberer Stamp. **Player dennoch defekt:**
+  explizites -kakapoRunDir konnte den Link nicht starten; vorgefertigte Szene
+  ruft SmallRoom.Build nicht auf. Kein World-Journal im 8-Sekunden-Lauf.
+- Korrektur: Argumentauswertung im Runtime-Start von WorldLink, Messung
+  der realen initialen Pose vor dem Start-Tick (LastPose ist nicht serialisiert),
+  minimale Verdrahtung der Testszene, isolierter Modus standardmäßig aus.
+  Neu: reproduzierbarer tools/player_probe.py, der das tatsächlich gebaute
+  Exe startet und eigene temporäre Journale/Prozesse verwendet.
+- Nach Korrektur nochmals 65/65 EditMode, 23/23 Metal-PlayMode, Build OK.
+  Echter Player-Kurzlauf vor finalem Commit: 12 s, 14 gemessene Resultate,
+  230 identische Welt-/Service-Datensätze; Python-SIGKILL und Restart nach
+  151. Seq, neuer Fortschritt 2,63 s nach Kill inklusive 2 s Wartezeit.
+  Player-RSS 154–179 MiB, Service-RSS 24–26 MiB (Kurzlauf, nicht Soak).
+- Reproduzierbar: `python3 -B tools/player_probe.py --seconds 12 --reconnect`.
+  20-Minuten-Lauf: `python3 -B tools/player_probe.py --seconds 1200 --reconnect`.
+  Noch offen: vier exakte Player-Kill-Fälle, Langlauf und PNG-Transfer.

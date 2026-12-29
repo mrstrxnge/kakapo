@@ -316,7 +316,7 @@ MonoBehaviour:
   Revision: r1
   WindowMs: 8000
   ReconnectInterval: 0.5
-  IsolatedTestMode: 1
+  IsolatedTestMode: 0
 --- !u!114 &80144807
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -334,6 +334,7 @@ MonoBehaviour:
   Eyes: {fileID: 1267789322}
   Observer: {fileID: 699927996}
   Trail: {fileID: 931163825}
+  Link: {fileID: 80144806}
   WorldId: alpha01
   LineId: b1
   CheckpointPath: 
