@@ -73,7 +73,7 @@ cd service && python3 -m unittest discover -s tests -v   # Lebensdienst-Kern (48
 ```
 
 Ergebnisse: EditMode **65/65**, PlayMode **23/23**, Service **83/83** (Pflicht-Minima 65/23/83 in den Skripten; PlayMode inkl. WorldLink-E2E mit echtem Python-Dienst). Player: `out/player/Kakapo.app`
-(Version 0.0.1, Stamp `f84d260`, dirty=false, 75 MB — nach den STOP-Fixes gebaut, gestartet, Log sauber; GUI-Abnahme ausstehend).
+(Version 0.0.1, Stamp `87fa20c`, dirty=false, 75 MB — mit WorldLink/Testtreiber; gestartet, Log sauber; GUI-Abnahme ausstehend).
 
 ## Härtung nach unabhängiger Fundament-Abnahme (28.12.2026)
 

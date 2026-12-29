@@ -14,10 +14,15 @@ Operationssemantik, echter Unity↔Python-Durchstich, Prozess-Kill-Fälle).
   `main` ist ggf. 1–2 Commits vor `origin` → im User-Turn pushen (Subagenten-Turns blockieren `git push`).
 - Verifiziert zuletzt: **EditMode 65/65**, **PlayMode 23/23** (Editor + echtes Metal; inkl. WorldLink-E2E mit echtem
   Python-Prozess), **Service 83/83** (Pflicht-Minima: 65 / 23 / 83 in `tools/`).
-- Player `out/player/Kakapo.app`: Stamp **`f84d260`**, dirty=false, 75 MB — nach den STOP-Fixes gebaut,
-  gestartet (open -g, Log sauber).
-  Bedienung: WASD/Maus/Shift (Erste-Person-Beobachter), P Start/Pause, T Testtreiber (aktuell noch
-  direkter Motorzugriff → wird mit WorldLink umgestellt), F3 Pfad, F1 HUD, Esc Cursor lösen.
+- Player `out/player/Kakapo.app`: Stamp **`87fa20c`**, dirty=false, 75 MB — mit WorldLink + Testtreiber
+  als reiner Vorschlagsquelle, gestartet (open -g, PID 55355, Log sauber).
+  Bedienung: WASD/Maus/Shift (Erste-Person-Beobachter), P Start/Pause, T Testtreiber (nur im isolierten
+  Testmodus und nur wirksam, wenn der Link mit einem Dienst verbunden ist), F3 Pfad, F1 HUD, Esc Cursor.
+  **Live-Durchstich von Hand**: `python3 service/run_deterministic_service.py --rundir /tmp/kakapo_run
+  --profile-root /tmp/kakapo_profile --world alpha01 --revision r1 --line b1 --script "gehen:0.4,drehen:90"`
+  starten, dann `open -g out/player/Kakapo.app --args -kakapoRunDir /tmp/kakapo_run` → HUD-Zeile 4 zeigt
+  `LINK: verbunden … ops 1/1/1`, die Kapsel läuft 0,4 m und dreht sich (Dienst-Vorschläge). Ohne Dienst
+  bzw. ohne `-kakapoRunDir`: `LINK: aus`; P startet dann die Simulation wie bisher, T bewirkt nichts.
 
 ## STOP-Korrektur-Handoff (29.12.2026) — Status der Punkte
 
