@@ -237,3 +237,44 @@ unbegrenzte Dauerbetriebs-Freigabe behauptet. Linux statx-Retest ausstehend.
   und jeweils tatsächlich zweiter .NET-Prozess am exklusiven Writer abgewiesen.
   Kein Linux-Unity-Grafiktest behauptet. Reproduzierbar mit .NET 8:
   `dotnet run --project tools/contract_probe/StorageProbe.csproj`.
+
+# Abschluss: Core-Alpha-0.0.1 freigegeben (29.12.2026)
+
+**Finaler vollständiger realer Release-Player-Langlauf PASS, Exit 0.**
+Getesteter Commit `11f4fde67350351affa58d737c5e1daf139118c4`, Tree
+`ff76f70e9df46dce3b481269c25270bc85a52b1b`, sauberer Build-Stamp
+`11f4fde`, dirty=false, 75.644.147 Bytes, Unity 6000.7.1f1, Apple M4 Pro / Metal.
+Der letzte Runtime-Code ist e857bab53254d1679b9111a8709aa06c64255554;
+11f4fde enthält lediglich zusätzliche unabhängige Linux-Prüfdoku/-tests.
+`python3 -B tools/player_probe.py --seconds 1200 --reconnect` lief 1200,3 s.
+
+| Messgröße | Ergebnis |
+|---|---|
+| Weltrecords beim Prüfende | 26.628 |
+| Life-Journal | 26.626, vollständiger identischer Präfix; max. beobachteter Rückstand 2 Records |
+| Motorzyklen | 1.575 Accept, 1.574 Result zum Messzeitpunkt |
+| Tick / Progress | 11.948 / 11.531 |
+| Verifizierte PNG-Witness | mindestens 1.400 reale 448×336 PNGs, 32.786.236 Rohbytes |
+| Player RSS (Stichproben) | 159.664–200.688 KiB (~156–196 MiB) |
+| Service RSS (Stichproben) | 25.408–42.864 KiB (~25–42 MiB) |
+| Dienst-SIGKILL nach 600 s | Seq 13.424, neuer Fortschritt nach 6,02 s inkl. 2 s künstlicher Wartezeit |
+| Nach Beenden | 26.633 Welt-/26.631 Life-Records, vollständiger identischer Präfix; 7.736.348 / 7.783.403 Bytes |
+| Körperyaw aller gemessenen Posen | -180° bis +178,20015°, alle 1.575 finalen Resultate -180° bis +90° |
+
+**Abnahmeumfang:** 95/95 Python, 67/67 EditMode, 24/24 real Metal-PlayMode;
+1.000 relative Drehungen; 4/4 exakte echte Unity-Player-SIGKILL-Grenzen;
+3/3 reale macOS Speicherfaults; 3/3 unabhängige Linux-Storagefaults und
+zweiter Writer jeweils abgewiesen; unabhängige reale C#/Python-TCP-Kill/ACK-Probe
+auf macOS .NET 10 und Linux .NET 8; zwei vollständige 20-Minuten-Läufe auf dem
+jeweils dokumentierten Stand. Keine noch offenen reproduzierten P0-Fehler im
+geprüften Core-Umfang. Keine Produktivprofile, Nutzerdateien oder installierten
+Apps verändert. Testprozesse beendet.
+
+**Entwicklungsentscheidung:** Alpha-0.0.1 Core-Verträge als Basis für weitere
+Adapter/Module einfrieren; `CORE_BOUNDARIES.md` als Anschlussanleitung und
+`TRANSPORT.md` als Wire-Vertrag. `main` kann auf diesen unabhängig geprüften
+Prüfbranch fast-forwarden. Neue Features gehören an die Schnittstelle, nicht
+in die garantierenden Core-Invarianten. Freigabe bedeutet nicht unbeschränkten
+24/7-Dauerbetrieb, komplexe dynamische Weltobjekte oder bewiesene LLM-Integration;
+diese sind getrennte künftige Abnahmen (UI-Bedienung durch Nutzer, Phase C/E,
+24h/Raspberry-Pi- oder weitere Plattformtests). Keine erfundenen Testbelege.
