@@ -83,3 +83,25 @@ ausdrücklich als solche gekennzeichnet.
 - Reproduzierbar: `python3 -B tools/player_probe.py --seconds 12 --reconnect`.
   20-Minuten-Lauf: `python3 -B tools/player_probe.py --seconds 1200 --reconnect`.
   Noch offen: vier exakte Player-Kill-Fälle, Langlauf und PNG-Transfer.
+
+## Exakte echte Player-Kill-Matrix (Development-Player, Metal)
+Test-only: `KAKAPO_DEVELOPMENT_AUDIT=1 bash tools/build_player.sh`, dann
+`python3 -B tools/player_crash_probe.py`. Opt-in nur Development Player,
+explizites temporäres Run-Dir plus `-kakapoAudit`; normale Release-Player
+kompilieren die Fault-Injection-Aufrufe nicht. Kein synthetischer Motor:
+reale Kapselbewegung/Physik, tatsächlicher fsync und externe SIGKILLs.
+Die Marker frieren den Player an der exakten Grenze, statt Glück beim Polling
+auf eine Journalzeile zu benötigen. Alle vier Fälle bestanden am 29.12.:
+
+| Grenzpunkt | Strecke bis Kill | Dauerhafter Stand | Neustart |
+|---|---:|---|---|
+| Accept vor Motorstart | 0 m | Accept, kein Result | gesperrt, kein erfundenes Result |
+| Während Bewegung | 0,067 m | Progress, kein Result | gesperrt, kein erfundenes Result |
+| Gemessene physische Wirkung vor Result-Commit | 0,4005 m | kein Result | gesperrt, kein erfundenes Result |
+| Result-Commit vor Replay/ACK | 0,4005 m | Result inklusive gemessener Pose | vollständiges Replay, exakte Zeit/Pose, wartet explizit auf Resume |
+
+Alle vier Prozesse endeten tatsächlich mit -9; vollständige Journalpräfixe
+stimmten beim Neustart überein. Nach explizitem Resume im vierten Fall:
+neuer Result-Datensatz, vorheriges Result genau einmal, ursprünglicher Präfix
+unverändert. Bei den ersten drei Fällen ist die tatsächliche Endpose unklar;
+keine Freigabe und kein künstliches Ergebnis. Keine produktiven Profile.

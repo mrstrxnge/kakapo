@@ -113,6 +113,7 @@ namespace Alpha.Runtime
                 IsolatedTestMode = true;
             }
             Subscribe();
+            ConfigureAudit();
         }
 
         private void Subscribe()
@@ -139,6 +140,7 @@ namespace Alpha.Runtime
         {
             LastError = reason;
             State = LinkState.Blocked;
+            AuditState("blocked");
             LastStatus = "GESPERRT";
             InvalidateObservation();
             if (World != null && World.Running) World.PauseLocal();
@@ -168,6 +170,7 @@ namespace Alpha.Runtime
                 HandleLine(line);
             }
             if (State != LinkState.Ready || _gate == null) return;
+            PollAuditResume();
             if (!_ch.Connected) { OnLinkLost(); return; }
             if (_gate.Blocked) { Block("Gate: gesperrt"); return; }
             if (_gate.HasPendingResult && Time.unscaledTime >= _nextAckRetry)
@@ -619,7 +622,7 @@ namespace Alpha.Runtime
             LastStatus = "verbunden";
             LastError = null;
             _nextAckRetry = 0f;
-            if (_gate.IsPaused || _needsExplicitResume) return;
+            if (_gate.IsPaused || _needsExplicitResume) { AuditState("restored-paused"); return; }
             if (!World.Started) World.StartLocal();
             else if (World.Paused && !World.Stopped) World.ResumeLocal();
         }
@@ -652,6 +655,7 @@ namespace Alpha.Runtime
                     Block("Accept gespeichert, Verbindungsabbruch vor Motorstart");
                     return;
                 }
+                AuditBoundary("before-motor");
                 BodyCommand cmd = ToCommand(proposal.Action);
                 string berr;
                 if (cmd.Kind != BodyCommandKind.None && Body.TryStart(cmd, out berr))
@@ -753,6 +757,7 @@ namespace Alpha.Runtime
                     if (_gate.AppendProgress(snap, new Sensed { Contact = false, Load = "none" }, World.Clock.SimMs, out progress, out perr))
                     {
                         SendReplay(progress);
+                        if (Body.ActiveAchieved > 0.02f) AuditBoundary("during-motion");
                     }
                     else { Block("Fortschritt nicht gespeichert: " + perr); return; }
                 }
@@ -787,9 +792,11 @@ namespace Alpha.Runtime
             ContractError err;
             long simMs = World.Clock.SimMs;
             long poseSeq = p != null ? p.PoseSeq : 0;
+            if (status == "applied") AuditBoundary("after-effect");
             if (_gate.CompleteOperation(status, sensed, simMs, poseSeq, pose, out result, out err))
             {
                 CompletedOps++;
+                AuditBoundary("after-commit");
                 SendReplay(result);
             }
             else
@@ -871,6 +878,62 @@ namespace Alpha.Runtime
             RequestPause();
             _stopRequested = true;
             World.StopLocal();
+        }
+
+        // Fault injection is ONLY compiled into development Players. Explicit opt-in with
+        // a dedicated test run directory is required. Real motor and journal code is unchanged.
+#if DEVELOPMENT_BUILD
+        private bool _auditEnabled;
+        private string _auditPoint;
+        private void WriteAudit(string name, string point)
+        {
+            var p = Rig != null ? Rig.LastPose : null;
+            string json = "{\"point\":" + JsonOut.Str(point) + ",\"seq\":" + JsonOut.Int(_gate != null ? _gate.LastSeq : -1) +
+                ",\"sim_ms\":" + JsonOut.Int(World.Clock.SimMs) + ",\"running\":" + (World.Running ? "true" : "false") +
+                ",\"pose\":" + (p == null ? "null" : "{\"x\":" + JsonOut.Num(p.Feet.x) + ",\"y\":" + JsonOut.Num(p.Feet.y) +
+                    ",\"z\":" + JsonOut.Num(p.Feet.z) + ",\"yaw\":" + JsonOut.Num(p.BodyYawDeg) + "}") + "}";
+            byte[] data = System.Text.Encoding.UTF8.GetBytes(json);
+            using (var fs = new FileStream(Path.Combine(RunDirectory, name), FileMode.CreateNew, FileAccess.Write, FileShare.Read))
+            { fs.Write(data, 0, data.Length); fs.Flush(true); }
+        }
+#endif
+        [System.Diagnostics.Conditional("DEVELOPMENT_BUILD")]
+        private void ConfigureAudit()
+        {
+#if DEVELOPMENT_BUILD
+            var args = Environment.GetCommandLineArgs();
+            _auditEnabled = Active && IsolatedTestMode && !string.IsNullOrEmpty(RunDirFromArgs()) && Array.IndexOf(args, "-kakapoAudit") >= 0;
+            int i = Array.IndexOf(args, "-kakapoAuditPoint");
+            if (_auditEnabled && i >= 0 && i+1 < args.Length) _auditPoint = args[i+1];
+#endif
+        }
+        [System.Diagnostics.Conditional("DEVELOPMENT_BUILD")]
+        private void AuditBoundary(string point)
+        {
+#if DEVELOPMENT_BUILD
+            if (!_auditEnabled || _auditPoint != point) return;
+            WriteAudit("audit-boundary.json", point);
+            // External harness sends SIGKILL while the main thread is frozen at the exact boundary.
+            // If the harness is lost, terminate rather than continuing an ambiguous operation.
+            System.Threading.Thread.Sleep(30000);
+            Environment.Exit(86);
+#endif
+        }
+        [System.Diagnostics.Conditional("DEVELOPMENT_BUILD")]
+        private void AuditState(string state)
+        {
+#if DEVELOPMENT_BUILD
+            if (_auditEnabled && !File.Exists(Path.Combine(RunDirectory, "audit-state.json"))) WriteAudit("audit-state.json", state);
+#endif
+        }
+        [System.Diagnostics.Conditional("DEVELOPMENT_BUILD")]
+        private void PollAuditResume()
+        {
+#if DEVELOPMENT_BUILD
+            if (!_auditEnabled || !_needsExplicitResume || !File.Exists(Path.Combine(RunDirectory, "audit-resume"))) return;
+            File.Delete(Path.Combine(RunDirectory, "audit-resume"));
+            RequestResume();
+#endif
         }
 
         // ------------------------------------------------------------------ small JSON helpers

@@ -103,12 +103,15 @@ namespace Alpha.EditorTools
                 PlayerSettings.bundleVersion = ProductVersion;
                 Directory.CreateDirectory("out/player");
 
+                bool auditBuild = Environment.GetEnvironmentVariable("KAKAPO_DEVELOPMENT_AUDIT") == "1";
+                string targetPath = auditBuild ? "out/audit-player/Kakapo.app" : OutputPath;
+                Directory.CreateDirectory(Path.GetDirectoryName(targetPath));
                 var options = new BuildPlayerOptions
                 {
                     scenes = new[] { AlphaCommands.ScenePath },
-                    locationPathName = OutputPath,
+                    locationPathName = targetPath,
                     target = BuildTarget.StandaloneOSX,
-                    options = BuildOptions.None,
+                    options = auditBuild ? BuildOptions.Development : BuildOptions.None,
                 };
                 BuildReport report = BuildPipeline.BuildPlayer(options);
                 BuildSummary summary = report.summary;

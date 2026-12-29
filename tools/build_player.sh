@@ -19,5 +19,9 @@ if [ "$C2" -ne 0 ]; then
   grep -E 'error|Error|Exception|BUILD_' "$PLAYER_LOG" | tail -30
   exit 1
 fi
-APP="$ROOT/out/player/Kakapo.app"
+if [ "${KAKAPO_DEVELOPMENT_AUDIT:-0}" = 1 ]; then
+  APP="$ROOT/out/audit-player/Kakapo.app"
+else
+  APP="$ROOT/out/player/Kakapo.app"
+fi
 ls -d "$APP" && du -sh "$APP"
