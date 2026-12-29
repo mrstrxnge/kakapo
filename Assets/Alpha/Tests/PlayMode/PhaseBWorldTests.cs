@@ -756,6 +756,74 @@ namespace Alpha.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator SyntheticDriver_PauseResumeAndCancellationThroughRealService()
+        {
+            // Adapted coverage of the old review/worldlink-p0 positive test,
+            // not its superseded handshake: manual P now disconnects the session.
+            string repo = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+            string work = Path.Combine(Path.GetTempPath(), "kakapo_driver_" + Guid.NewGuid().ToString("N"));
+            string run = Path.Combine(work, "run"), profile = Path.Combine(work, "profile");
+            Directory.CreateDirectory(run);
+            var psi = new System.Diagnostics.ProcessStartInfo("python3",
+                "\"" + Path.Combine(repo, "service", "run_deterministic_service.py") + "\" --rundir \"" + run +
+                "\" --profile-root \"" + profile + "\" --world alpha01 --revision r1 --line b1 --duration 45")
+            { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+            System.Diagnostics.Process proc = null;
+            try
+            {
+                proc = System.Diagnostics.Process.Start(psi);
+                var link = _refs.Link;
+                link.IsolatedTestMode = true;
+                link.RunDirectory = run;
+                link.Active = true;
+                float deadline = Time.realtimeSinceStartup + 15f;
+                while (link.State != WorldLink.LinkState.Ready && Time.realtimeSinceStartup < deadline)
+                    yield return null;
+                Assert.AreEqual(WorldLink.LinkState.Ready,link.State,link.LastError);
+                Assert.IsTrue(link.AllowSynthetic, "silent service + isolated test mode required");
+                _refs.Driver.SetEnabled(true);
+                deadline = Time.realtimeSinceStartup + 15f;
+                while (link.AckedOps < 2 && Time.realtimeSinceStartup < deadline) yield return null;
+                Assert.GreaterOrEqual(link.AckedOps,2,link.LastError);
+                Assert.GreaterOrEqual(link.SyntheticProposals,2);
+                Assert.AreEqual(0,link.ServiceProposals);
+
+                // Manual pause must stop both motion and new acceptance even
+                // with T still enabled, and require explicit P to reconnect.
+                _refs.World.Pause();
+                long pausedSeq = link.Gate.LastSeq, pausedMs = _refs.World.Clock.SimMs;
+                int pausedAccept = link.AcceptedOps;
+                Assert.IsFalse(_refs.World.Running);
+                yield return new WaitForSecondsRealtime(0.35f);
+                Assert.AreEqual(pausedSeq,link.Gate.LastSeq);
+                Assert.AreEqual(pausedMs,_refs.World.Clock.SimMs);
+                Assert.AreEqual(pausedAccept,link.AcceptedOps);
+
+                _refs.World.ResumeFromPause();
+                deadline = Time.realtimeSinceStartup + 15f;
+                while ((!_refs.World.Running || !_refs.Body.HasActiveCommand) &&
+                       Time.realtimeSinceStartup < deadline) yield return null;
+                Assert.IsTrue(_refs.World.Running,link.LastError);
+                Assert.IsTrue(_refs.Body.HasActiveCommand,"T did not resume through new session");
+                _refs.Driver.SetEnabled(false);
+                Assert.IsFalse(_refs.Body.HasActiveCommand);
+                Assert.IsFalse(_refs.World.Running,"T-off must stop a live synthetic command");
+                int stoppedAccept=link.AcceptedOps;
+                yield return new WaitForSecondsRealtime(0.35f);
+                Assert.AreEqual(stoppedAccept,link.AcceptedOps);
+                Assert.IsFalse(link.Gate.Blocked,link.LastError);
+            }
+            finally
+            {
+                if (_refs != null && _refs.Root != null) UnityEngine.Object.DestroyImmediate(_refs.Root);
+                _refs = null;
+                try { if (proc != null && !proc.HasExited) { proc.Kill(); proc.WaitForExit(3000); } } catch (Exception) { }
+                if (proc != null) proc.Dispose();
+                if (Directory.Exists(work)) Directory.Delete(work,true);
+            }
+        }
+
+        [UnityTest]
         public IEnumerator CancelPending_DropsInFlightFrame_NeverPublishesIt()
         {
             _refs.World.StartSimulation();
