@@ -37,8 +37,7 @@ namespace Alpha.Runtime
                 Movable == FixedComparison || Movable.transform.parent == null ||
                 Movable.attachedRigidbody != null || FixedComparison.attachedRigidbody != null)
             { error = "r2 interaction scene not correctly wired"; return false; }
-            if (Rig.Controller == null || Rig.Controller.radius < 0.29f ||
-                !ValidShape(Movable) || !ValidShape(FixedComparison))
+            if (!ValidRig() || !ValidShape(Movable) || !ValidShape(FixedComparison))
             { error = "r2 cube/body geometry incompatible with authored revision"; return false; }
             _environment = Movable.transform.parent;
             _rest = InitialPosition;
@@ -53,8 +52,15 @@ namespace Alpha.Runtime
             return point;
         }
 
+        private bool ValidRig() =>
+            Rig != null && Rig.EyeCamera != null && Rig.Controller != null && Rig.Controller.enabled &&
+            Mathf.Abs(Rig.Controller.radius - 0.30f) < Epsilon &&
+            Mathf.Abs(Rig.Controller.height - 1.70f) < Epsilon &&
+            Vector3.Distance(Rig.Controller.center, Vector3.up * 0.85f) < Epsilon &&
+            Vector3.Distance(Rig.transform.lossyScale, Vector3.one) < Epsilon;
+
         private static bool ValidShape(BoxCollider item) =>
-            item.gameObject.activeInHierarchy && item.gameObject.layer == AlphaLayers.Interactable &&
+            item != null && item.gameObject.activeInHierarchy && item.gameObject.layer == AlphaLayers.Interactable &&
             !item.isTrigger && item.attachedRigidbody == null &&
             Vector3.Distance(item.center, Vector3.zero) < Epsilon &&
             Vector3.Distance(item.size, Vector3.one) < Epsilon &&
@@ -63,6 +69,8 @@ namespace Alpha.Runtime
         private bool ValidState(out string error)
         {
             if (!Init(out error)) return false;
+            if (!ValidRig() || !ValidShape(Movable) || !ValidShape(FixedComparison) || _environment == null)
+            { error = "r2 required body/cube geometry missing or changed"; return false; }
             var expected = _held ? Rig.transform.TransformPoint(CarryLocal) : _rest;
             var rotation = _held ? Rig.transform.rotation : Quaternion.identity;
             if (Movable.transform.parent != (_held ? Rig.transform : _environment) ||

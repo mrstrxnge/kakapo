@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the PlayMode test suite in the editor with the real Metal device; fails on any failed,
-# skipped, inconclusive or missing mandatory test (minimum via EXPECT_MIN_PLAYMODE, default 33).
+# skipped, inconclusive or missing mandatory test (minimum via EXPECT_MIN_PLAYMODE, default 35).
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 UNITY="${UNITY_EDITOR:-/Applications/Unity/Hub/Editor/6000.7.1f1/Unity.app/Contents/MacOS/Unity}"
@@ -17,7 +17,7 @@ if [ ! -f "$RESULTS" ]; then
   tail -40 "$LOG"
   exit 1
 fi
-python3 "$ROOT/tools/check_test_results.py" "$RESULTS" --min-total "${EXPECT_MIN_PLAYMODE:-33}"
+python3 "$ROOT/tools/check_test_results.py" "$RESULTS" --min-total "${EXPECT_MIN_PLAYMODE:-35}"
 STATUS=$?
 echo "UNITY_EXIT=$CODE"
 exit "$STATUS"

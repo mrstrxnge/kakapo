@@ -742,7 +742,7 @@ namespace Alpha.Runtime
         private void OnStepCompleted()
         {
             if (State != LinkState.Ready || _gate == null) return;
-            if (Body.Interaction != null && !TrySense(null, out _)) return;
+            if ((RequireInteractionAdapter || (Body != null && Body.Interaction != null)) && !TrySense(null, out _)) return;
             if (_opRunning)
             {
                 CommandOutcome oc;
@@ -829,14 +829,35 @@ namespace Alpha.Runtime
         private bool TrySense(bool? contact, out Sensed sensed)
         {
             sensed = new Sensed { Load = "none", Contact = contact };
-            if (Body.Interaction == null) return true;
-            if (!Body.Interaction.TrySense(out sensed, out var error))
+            if (Body == null || (RequireInteractionAdapter && Body.Interaction == null))
             {
-                Block("Interaktionszustand gesperrt: " + error);
+                Block("Interaktionszustand gesperrt: required body/adapter missing");
                 return false;
             }
-            sensed.Contact = contact;
-            return true;
+            if (Body.Interaction == null) return true;
+            try
+            {
+                if (!Body.Interaction.isActiveAndEnabled ||
+                    Body.Interaction.WorldRevision != Revision)
+                {
+                    Block("Interaktionszustand gesperrt: adapter disabled or wrong revision");
+                    return false;
+                }
+                if (!Body.Interaction.TrySense(out sensed, out var error) || sensed == null ||
+                    (sensed.Load != "none" && sensed.Load != "present"))
+                {
+                    Block("Interaktionszustand gesperrt: " + (error ?? "invalid load fact"));
+                    return false;
+                }
+                sensed.Contact = contact;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                // A faulty extension may not silently turn into a fictional no_effect.
+                Block("Interaktionszustand gesperrt: " + ex.Message);
+                return false;
+            }
         }
 
         private static PoseFact PoseOf(PoseSample p)

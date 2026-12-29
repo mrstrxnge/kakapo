@@ -23,7 +23,7 @@ Entscheidungen und Vertragsdetails: `docs/DECISIONS.md`.
 
 ```
 tools/run_editmode_tests.sh   # Vertrag/Fixtures/Gate, headless (67 Tests)
-tools/run_playmode_tests.sh   # Raum/Physik/Rendering im Editor (mindestens 33 Tests)
+tools/run_playmode_tests.sh   # Raum/Physik/Rendering im Editor (mindestens 35 Tests)
 tools/build_scene.sh          # Assets/Alpha/Scenes/SmallRoom.unity neu erzeugen
 tools/build_player.sh         # out/player/Kakapo.app mit Build-Stamp
 cd service && python3 -m unittest discover -s tests -v   # Lebensdienst-Kern (95 Tests)

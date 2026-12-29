@@ -168,7 +168,7 @@ namespace Alpha.Runtime
                     break;
 
                 case BodyCommandKind.Interact:
-                    if (Interaction == null) { error = "no interaction adapter"; return false; }
+                    if (Interaction == null || !Interaction.isActiveAndEnabled) { error = "no active interaction adapter"; return false; }
                     break;
 
                 default:

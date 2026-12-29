@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using UnityEngine.TestTools;
 using System.Collections;
+using System.IO;
 using Alpha.Contract;
 using Alpha.Runtime;
 using NUnit.Framework;
@@ -170,6 +171,10 @@ namespace Alpha.Tests.PlayMode
             Assert.IsTrue(adapter.TryRestore(records, out var err), err);
             Assert.IsTrue(adapter.Held);
             Assert.AreEqual(room.Rig.transform, adapter.Movable.transform.parent);
+            room.Rig.PlaceAt(new Vector3(0,0,0.75f),180f);
+            Assert.IsTrue(adapter.TryRestore(records, out err), err);
+            Assert.Less(Vector3.Distance(adapter.Movable.transform.position,
+                room.Rig.transform.TransformPoint(SingleCubeInteraction.CarryLocal)), 0.001f);
             records.Add(Accept("interagieren"));
             records.Add(Result("none", 0.75f, 180f));
             Assert.IsTrue(adapter.TryRestore(records, out err), err);
@@ -183,6 +188,53 @@ namespace Alpha.Tests.PlayMode
             Assert.IsFalse(adapter.TryRestore(new[] { Accept("interagieren"), Result("none", 0) }, out _));
             Assert.IsFalse(adapter.TryRestore(new[] { Accept("interagieren") }, out _));
             Assert.IsFalse(adapter.Held);
+        }
+
+        [UnityTest] public IEnumerator MissingAdapterLocksActualLinkWithoutAnotherCommit()
+        {
+            string repo = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+            string work = Path.Combine(Path.GetTempPath(), "kakapo_phasec_fault_" + System.Guid.NewGuid().ToString("N"));
+            string run = Path.Combine(work, "run"), profile = Path.Combine(work, "profile");
+            Directory.CreateDirectory(run);
+            var psi = new System.Diagnostics.ProcessStartInfo("python3",
+                "\"" + Path.Combine(repo, "service", "run_deterministic_service.py") + "\" --rundir \"" + run +
+                "\" --profile-root \"" + profile + "\" --world alpha01 --revision r2 --line b1 --duration 30")
+                { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+            System.Diagnostics.Process proc = null;
+            try
+            {
+                proc = System.Diagnostics.Process.Start(psi);
+                room.Link.RunDirectory = run;
+                room.Link.Active = true;
+                float deadline = Time.realtimeSinceStartup + 15f;
+                while (room.Link.State != WorldLink.LinkState.Ready && Time.realtimeSinceStartup < deadline)
+                    yield return null;
+                Assert.AreEqual(WorldLink.LinkState.Ready, room.Link.State, room.Link.LastError);
+                long before = room.Link.Gate.LastSeq;
+                Object.DestroyImmediate(adapter);
+                deadline = Time.realtimeSinceStartup + 5f;
+                while (room.Link.State != WorldLink.LinkState.Blocked && Time.realtimeSinceStartup < deadline)
+                    yield return null;
+                Assert.AreEqual(WorldLink.LinkState.Blocked, room.Link.State);
+                Assert.IsFalse(room.World.Running);
+                Assert.AreEqual(before, room.Link.Gate.LastSeq, "state advanced after adapter loss");
+                yield return new WaitForSecondsRealtime(0.2f);
+                Assert.AreEqual(before, room.Link.Gate.LastSeq);
+            }
+            finally
+            {
+                if (room != null && room.Root != null) Object.DestroyImmediate(room.Root);
+                room = null;
+                if (proc != null) { if (!proc.HasExited) { proc.Kill(); proc.WaitForExit(3000); } proc.Dispose(); }
+                if (Directory.Exists(work)) Directory.Delete(work, true);
+            }
+        }
+
+        [Test] public void DestroyedCubeIsAnInvalidWorldNotAnEmptyHand()
+        {
+            Assert.IsTrue(adapter.TrySense(out _, out _));
+            Object.DestroyImmediate(adapter.Movable.gameObject);
+            Assert.IsFalse(adapter.TrySense(out _, out _));
         }
 
         [Test] public void MovedColliderDetectedInsteadOfInventingLoad()
