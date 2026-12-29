@@ -34,6 +34,7 @@ namespace Alpha.Runtime
         public BodyRig Rig;
         public string RunDirectory;
         public string Revision = "r1";
+        public bool RequireInteractionAdapter;
         public long WindowMs = 8000;
         public float ReconnectInterval = 0.5f;
         /// <summary>Isolated test mode: synthetic proposals (T) are allowed through the same gate path.</summary>
@@ -300,6 +301,8 @@ namespace Alpha.Runtime
             try
             {
                 _clock = new MonoClock();
+                if (RequireInteractionAdapter && (Body == null || Body.Interaction == null))
+                    throw new InvalidOperationException("scene requires a world interaction adapter");
                 string journalPath = Path.Combine(RunDirectory, FileWorldJournal.FileName);
                 string bindingPath = Path.Combine(RunDirectory, "world.binding.json");
                 bool existing = File.Exists(journalPath);
@@ -323,6 +326,8 @@ namespace Alpha.Runtime
                     }
                 }
                 List<WorldMessage> records = new List<WorldMessage>(opened.LoadedRecords);
+                if (Body.Interaction != null && Body.Interaction.WorldRevision != Revision)
+                    throw new InvalidOperationException("interaction adapter/world revision mismatch");
                 var cfg = new GateConfig
                 {
                     World = World.WorldId,
@@ -355,6 +360,9 @@ namespace Alpha.Runtime
                     }
                     _needsExplicitResume = true; // restored process never starts acting automatically
                 }
+                if (_gate.UnfinishedOp == null && Body.Interaction != null &&
+                    !Body.Interaction.TryRestore(records, out error))
+                    throw new InvalidOperationException("interaction restore: " + error);
                 _bound = true;
                 Subscribe();
                 return true;
@@ -665,7 +673,7 @@ namespace Alpha.Runtime
                     Block("Accept gespeichert, Verbindungsabbruch vor Motorstart");
                     return;
                 }
-                AuditBoundary("before-motor");
+                AuditBoundary("before-motor", proposal.Action.Kind == "interagieren");
                 BodyCommand cmd = ToCommand(proposal.Action);
                 string berr;
                 if (cmd.Kind != BodyCommandKind.None && Body.TryStart(cmd, out berr))
@@ -734,6 +742,7 @@ namespace Alpha.Runtime
         private void OnStepCompleted()
         {
             if (State != LinkState.Ready || _gate == null) return;
+            if (Body.Interaction != null && !TrySense(null, out _)) return;
             if (_opRunning)
             {
                 CommandOutcome oc;
@@ -764,7 +773,8 @@ namespace Alpha.Runtime
                         Seq = _gate.LastSeq,
                         SimMs = World.Clock.SimMs,
                     };
-                    if (_gate.AppendProgress(snap, new Sensed { Contact = false, Load = "none" }, World.Clock.SimMs, out progress, out perr))
+                    if (!TrySense(false, out var progressSensed)) return;
+                    if (_gate.AppendProgress(snap, progressSensed, World.Clock.SimMs, out progress, out perr))
                     {
                         SendReplay(progress);
                         if (Body.ActiveAchieved > 0.02f) AuditBoundary("during-motion");
@@ -794,7 +804,7 @@ namespace Alpha.Runtime
                 Block("Kein eindeutig gemessenes Motorergebnis");
                 return;
             }
-            var sensed = new Sensed { Load = "none" };
+            if (!TrySense(outcome.Contact, out var sensed)) return;
             PoseSample p = Rig != null ? Rig.LastPose : null;
             if (p == null) { Block("Keine gemessene Endpose"); return; }
             PoseFact pose = PoseOf(p);
@@ -802,11 +812,11 @@ namespace Alpha.Runtime
             ContractError err;
             long simMs = World.Clock.SimMs;
             long poseSeq = p != null ? p.PoseSeq : 0;
-            if (status == "applied") AuditBoundary("after-effect");
+            if (status == "applied") AuditBoundary("after-effect", outcome.Kind == BodyCommandKind.Interact);
             if (_gate.CompleteOperation(status, sensed, simMs, poseSeq, pose, out result, out err))
             {
                 CompletedOps++;
-                AuditBoundary("after-commit");
+                AuditBoundary("after-commit", outcome.Kind == BodyCommandKind.Interact);
                 SendReplay(result);
             }
             else
@@ -814,6 +824,19 @@ namespace Alpha.Runtime
                 ProtocolErrors++;
                 Block("Ergebnis nicht gespeichert: " + err);
             }
+        }
+
+        private bool TrySense(bool? contact, out Sensed sensed)
+        {
+            sensed = new Sensed { Load = "none", Contact = contact };
+            if (Body.Interaction == null) return true;
+            if (!Body.Interaction.TrySense(out sensed, out var error))
+            {
+                Block("Interaktionszustand gesperrt: " + error);
+                return false;
+            }
+            sensed.Contact = contact;
+            return true;
         }
 
         private static PoseFact PoseOf(PoseSample p)
@@ -895,6 +918,8 @@ namespace Alpha.Runtime
 #if KAKAPO_AUDIT_PROBE
         private bool _auditEnabled;
         private string _auditPoint;
+        private int _auditInteractionOccurrence;
+        private int _auditInteractionSeen;
         private void WriteAudit(string name, string point)
         {
             var p = Rig != null ? Rig.LastPose : null;
@@ -902,6 +927,13 @@ namespace Alpha.Runtime
                 ",\"sim_ms\":" + JsonOut.Int(World.Clock.SimMs) + ",\"running\":" + (World.Running ? "true" : "false") +
                 ",\"pose\":" + (p == null ? "null" : "{\"x\":" + JsonOut.Num(p.Feet.x) + ",\"y\":" + JsonOut.Num(p.Feet.y) +
                     ",\"z\":" + JsonOut.Num(p.Feet.z) + ",\"yaw\":" + JsonOut.Num(p.BodyYawDeg) + "}") + "}";
+            if (Body != null && Body.Interaction is SingleCubeInteraction cube)
+            {
+                var t = cube.Movable.transform.position;
+                json = json.Substring(0, json.Length - 1) + ",\"cube\":{\"held\":" +
+                    (cube.Held ? "true" : "false") + ",\"collider\":" + (cube.Movable.enabled ? "true" : "false") +
+                    ",\"x\":" + JsonOut.Num(t.x) + ",\"y\":" + JsonOut.Num(t.y) + ",\"z\":" + JsonOut.Num(t.z) + "}}";
+            }
             byte[] data = System.Text.Encoding.UTF8.GetBytes(json);
             using (var fs = new FileStream(Path.Combine(RunDirectory, name), FileMode.CreateNew, FileAccess.Write, FileShare.Read))
             { fs.Write(data, 0, data.Length); fs.Flush(true); }
@@ -915,13 +947,18 @@ namespace Alpha.Runtime
             _auditEnabled = Debug.isDebugBuild && Active && IsolatedTestMode && !string.IsNullOrEmpty(RunDirFromArgs()) && Array.IndexOf(args, "-kakapoAudit") >= 0;
             int i = Array.IndexOf(args, "-kakapoAuditPoint");
             if (_auditEnabled && i >= 0 && i+1 < args.Length) _auditPoint = args[i+1];
+            int occurrence = Array.IndexOf(args, "-kakapoAuditInteractionOccurrence");
+            if (_auditEnabled && occurrence >= 0 && occurrence + 1 < args.Length)
+                int.TryParse(args[occurrence+1], out _auditInteractionOccurrence);
 #endif
         }
         [System.Diagnostics.Conditional("KAKAPO_AUDIT_PROBE")]
-        private void AuditBoundary(string point)
+        private void AuditBoundary(string point, bool interaction = false)
         {
 #if KAKAPO_AUDIT_PROBE
             if (!_auditEnabled || _auditPoint != point) return;
+            if (_auditInteractionOccurrence > 0 &&
+                (!interaction || ++_auditInteractionSeen != _auditInteractionOccurrence)) return;
             WriteAudit("audit-boundary.json", point);
             // External harness sends SIGKILL while the main thread is frozen at the exact boundary.
             // If the harness is lost, terminate rather than continuing an ambiguous operation.

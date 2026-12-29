@@ -26,7 +26,7 @@ namespace Alpha.Runtime
             else state = "BEREIT (P = Start)";
             float seconds = World.Clock.SimMs / 1000f;
             long poseSeq = World.Rig != null ? World.Rig.PoseSeq : 0;
-            return "Kakapo " + BuildStamp.Version + " · " + state + " · sim " + seconds.ToString("0.00") +
+            return "Kakapo " + BuildStamp.Version + " · Welt " + (Link != null ? Link.Revision : "lokal") + " · " + state + " · sim " + seconds.ToString("0.00") +
                    " s · seq " + World.WorldSeq + " · pose " + poseSeq;
         }
 

@@ -65,6 +65,7 @@ namespace Alpha.Runtime
         public long SimMs;
         public long PoseSeq;
         public int Steps;
+        public bool? Contact;
     }
 
     /// <summary>
@@ -76,6 +77,7 @@ namespace Alpha.Runtime
     public sealed class BodyController : MonoBehaviour
     {
         public BodyRig Rig;
+        public InteractionAdapter Interaction;
 
         [Header("Bewegungsgrenzen")]
         public float WalkSpeedMetersPerSecond = 0.8f;
@@ -166,8 +168,8 @@ namespace Alpha.Runtime
                     break;
 
                 case BodyCommandKind.Interact:
-                    error = "interact is not implemented in Phase B";
-                    return false;
+                    if (Interaction == null) { error = "no interaction adapter"; return false; }
+                    break;
 
                 default:
                     error = "unknown command kind";
@@ -219,6 +221,21 @@ namespace Alpha.Runtime
                 case BodyCommandKind.Glance: StepGlance(dt); break;
                 case BodyCommandKind.Turn: StepTurn(dt); break;
                 case BodyCommandKind.Go: StepGo(dt); break;
+                case BodyCommandKind.Interact:
+                    try
+                    {
+                        bool applied = Interaction.Interact(out bool contact);
+                        Finish(applied ? "applied" : "no_effect", applied ? "interaction" : "no_effect");
+                        _lastOutcome.Contact = contact;
+                    }
+                    catch (System.Exception ex)
+                    {
+                        // An adapter fault is not an ordinary unsuccessful attempt.
+                        // WorldLink refuses this uncommittable outcome and locks.
+                        Debug.LogWarning("INTERACTION_FAULT: " + ex.Message);
+                        Finish("invalid", "adapter_fault");
+                    }
+                    break;
                 default: Finish("no_effect", "unsupported"); break;
             }
         }

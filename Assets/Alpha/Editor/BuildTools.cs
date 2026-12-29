@@ -90,10 +90,12 @@ namespace Alpha.EditorTools
                 string stamp = WriteBuildStamp(projectDir, out git, out dirty);
                 AssetDatabase.Refresh();
 
-                if (!File.Exists(AlphaCommands.ScenePath))
+                bool interactions = Environment.GetEnvironmentVariable("KAKAPO_FOUNDATION_ROOM") != "1";
+                string scenePath = interactions ? AlphaCommands.InteractionScenePath : AlphaCommands.ScenePath;
+                if (!File.Exists(scenePath))
                 {
                     string sceneError;
-                    if (!AlphaCommands.CreateSmallRoomScene(out sceneError))
+                    if (!AlphaCommands.CreateSmallRoomScene(out sceneError, interactions))
                     {
                         Debug.LogError("BUILD_FAILED " + sceneError);
                         return 1;
@@ -108,7 +110,7 @@ namespace Alpha.EditorTools
                 Directory.CreateDirectory(Path.GetDirectoryName(targetPath));
                 var options = new BuildPlayerOptions
                 {
-                    scenes = new[] { AlphaCommands.ScenePath },
+                    scenes = new[] { scenePath },
                     locationPathName = targetPath,
                     target = BuildTarget.StandaloneOSX,
                     options = auditBuild ? BuildOptions.Development : BuildOptions.None,

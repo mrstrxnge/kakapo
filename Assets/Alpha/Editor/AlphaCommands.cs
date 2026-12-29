@@ -11,25 +11,27 @@ namespace Alpha.EditorTools
     {
         public const string SceneDir = "Assets/Alpha/Scenes";
         public const string ScenePath = SceneDir + "/SmallRoom.unity";
+        public const string InteractionScenePath = SceneDir + "/InteractionRoom.unity";
 
-        public static bool CreateSmallRoomScene(out string error)
+        public static bool CreateSmallRoomScene(out string error, bool interactions = false)
         {
             error = null;
             try
             {
                 if (!Directory.Exists(SceneDir)) Directory.CreateDirectory(SceneDir);
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-                SmallRoom.Build();
+                SmallRoom.Build(interactions);
+                var target = interactions ? InteractionScenePath : ScenePath;
                 EditorSceneManager.MarkSceneDirty(scene);
-                if (!EditorSceneManager.SaveScene(scene, ScenePath))
+                if (!EditorSceneManager.SaveScene(scene, target))
                 {
-                    error = "scene save failed: " + ScenePath;
+                    error = "scene save failed: " + target;
                     return false;
                 }
                 AssetDatabase.SaveAssets();
                 AssetDatabase.Refresh();
-                EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(ScenePath, true) };
-                Debug.Log("SCENE_OK " + ScenePath);
+                EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(target, true) };
+                Debug.Log("SCENE_OK " + target);
                 return true;
             }
             catch (System.Exception ex)
@@ -37,6 +39,19 @@ namespace Alpha.EditorTools
                 error = "scene build exception: " + ex;
                 return false;
             }
+        }
+
+        [MenuItem("Alpha/Build Interaction Room")]
+        public static void BuildInteractionRoomMenu()
+        {
+            if (!CreateSmallRoomScene(out var err, true)) Debug.LogError("SCENE_FAILED " + err);
+        }
+
+        public static void BuildInteractionRoomBatch()
+        {
+            bool ok = CreateSmallRoomScene(out var err, true);
+            if (!ok) Debug.LogError("SCENE_FAILED " + err);
+            EditorApplication.Exit(ok ? 0 : 1);
         }
 
         [MenuItem("Alpha/Build Small Room Scene")]

@@ -13,7 +13,7 @@ from player_probe import ROOT, records, wait_for
 
 POINTS = ('before-motor', 'during-motion', 'after-effect', 'after-commit')
 
-def scenario(executable, point, work):
+def scenario(executable, point, work, revision):
     work.mkdir(); run, profile = work/'run', work/'profile'
     world_j, life_j = run/'world_journal.jsonl', profile/'journal.jsonl'
     procs, logs = [], []
@@ -32,7 +32,7 @@ def scenario(executable, point, work):
         return wait_for(read,30,label)
     try:
         start([sys.executable,'-B',ROOT/'service/run_deterministic_service.py','--rundir',run,'--profile-root',profile,
-               '--world','alpha01','--revision','r1','--line','b1','--script','gehen:0.4'], 'service')
+               '--world','alpha01','--revision',revision,'--line','b1','--script','gehen:0.4'], 'service')
         wait_for(lambda:(run/'service.json').is_file(),10,'service ready')
         p=player('player-first',point)
         boundary=read_marker(run/'audit-boundary.json',point)
@@ -80,13 +80,13 @@ def scenario(executable, point, work):
         for log in logs:log.close()
 
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument('--player',type=pathlib.Path,default=ROOT/'out/audit-player/Kakapo.app/Contents/MacOS/Kakapo'); args=ap.parse_args()
+    ap=argparse.ArgumentParser();ap.add_argument('--player',type=pathlib.Path,default=ROOT/'out/audit-player/Kakapo.app/Contents/MacOS/Kakapo'); ap.add_argument('--revision', choices=('r1','r2'), default='r2'); args=ap.parse_args()
     if not args.player.is_file():ap.error('Development Player not built')
     work=pathlib.Path(tempfile.mkdtemp(prefix='kakapo-player-crash-')); print('WORK',work,flush=True)
     report=[]
     try:
         for point in POINTS:
-            try: row=scenario(args.player.resolve(),point,work/point)
+            try: row=scenario(args.player.resolve(),point,work/point,args.revision)
             except Exception as e: row={'point':point,'status':'FAIL','error':repr(e)}
             report.append(row); print(json.dumps(row),flush=True)
     finally:(work/'report.json').write_text(json.dumps(report,indent=2)+'\n')

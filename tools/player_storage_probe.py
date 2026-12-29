@@ -13,13 +13,13 @@ import time
 from player_probe import ROOT, records, wait_for
 
 
-def scenario(executable, case, work):
+def scenario(executable, case, work, revision):
     work.mkdir(); run=work/'run'; profile=work/'profile';procs=[];logs=[]
     world=run/'world_journal.jsonl'; life=profile/'journal.jsonl'; log=work/'player-unity.log'
     def start(args,name):
         f=(work/(name+'.stdout')).open('wb');logs.append(f);p=subprocess.Popen(list(map(str,args)),stdout=f,stderr=subprocess.STDOUT);procs.append(p);return p
     try:
-        start([sys.executable,'-B',ROOT/'service/run_deterministic_service.py','--rundir',run,'--profile-root',profile,'--world','alpha01','--revision','r1','--line','b1','--script','gehen:0.4,drehen:90'],'service')
+        start([sys.executable,'-B',ROOT/'service/run_deterministic_service.py','--rundir',run,'--profile-root',profile,'--world','alpha01','--revision',revision,'--line','b1','--script','gehen:0.4,drehen:90'],'service')
         wait_for(lambda:(run/'service.json').exists(),10,'service info')
         player=start([executable,'-batchmode','-logFile',log,'-kakapoRunDir',run],'player')
         wait_for(lambda:world.exists() and world.stat().st_size>5000,15,'world progress')
@@ -46,12 +46,12 @@ def scenario(executable, case, work):
 
 
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument('--player',type=pathlib.Path,default=ROOT/'out/player/Kakapo.app/Contents/MacOS/Kakapo'); args=ap.parse_args()
+    ap=argparse.ArgumentParser();ap.add_argument('--player',type=pathlib.Path,default=ROOT/'out/player/Kakapo.app/Contents/MacOS/Kakapo'); ap.add_argument('--revision', choices=('r1','r2'), default='r2'); args=ap.parse_args()
     if not args.player.is_file():ap.error('Release Player missing')
     work=pathlib.Path(tempfile.mkdtemp(prefix='kakapo-storage-probe-'));print('WORK',work,flush=True); report=[]
     try:
         for case in ('replace','remove','same-size-edit'):
-            try:row=scenario(args.player.resolve(),case,work/case)
+            try:row=scenario(args.player.resolve(),case,work/case,args.revision)
             except Exception as e:row={'case':case,'status':'FAIL','error':repr(e)}
             report.append(row);print(json.dumps(row),flush=True)
     finally:(work/'report.json').write_text(json.dumps(report,indent=2)+'\n')

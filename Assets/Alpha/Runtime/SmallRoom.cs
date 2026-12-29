@@ -40,7 +40,7 @@ namespace Alpha.Runtime
             public Light Sun;
         }
 
-        public static Refs Build()
+        public static Refs Build(bool interactions = false)
         {
             AlphaLayers.ConfigureCollisionMatrix();
             RenderSettings.ambientMode = AmbientMode.Flat;
@@ -140,6 +140,18 @@ namespace Alpha.Runtime
             var body = bodyGo.AddComponent<BodyController>();
             body.Rig = rig;
             refs.Body = body;
+            if (interactions)
+            {
+                var comparison = MakeBox(env.transform, "FixedObject", new Vector3(0.35f, TableTopY + 0.06f, 2.0f),
+                    new Vector3(0.12f, 0.12f, 0.12f), new Color(0.85f, 0.15f, 0.10f), AlphaLayers.Interactable);
+                var adapter = bodyGo.AddComponent<SingleCubeInteraction>();
+                adapter.Rig = rig;
+                adapter.Movable = refs.Object.GetComponent<BoxCollider>();
+                adapter.FixedComparison = comparison.GetComponent<BoxCollider>();
+                adapter.InitialPosition = refs.Object.transform.position;
+                adapter.FixedPosition = comparison.transform.position;
+                body.Interaction = adapter;
+            }
 
             var sensor = bodyGo.AddComponent<EyeSensor>();
             sensor.EyeCamera = eyeCam;
@@ -244,7 +256,8 @@ namespace Alpha.Runtime
             link.Body = body;
             link.Eyes = sensor;
             link.Rig = rig;
-            link.Revision = "r1";
+            link.Revision = interactions ? "r2" : "r1";
+            link.RequireInteractionAdapter = interactions;
             refs.Link = link;
 
             var driver = root.AddComponent<TestDriver>();

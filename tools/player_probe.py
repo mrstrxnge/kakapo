@@ -37,6 +37,8 @@ def rss(pid):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--player', type=pathlib.Path, default=ROOT/'out/player/Kakapo.app/Contents/MacOS/Kakapo')
+    ap.add_argument('--revision', choices=('r1','r2'), default='r2')
+    ap.add_argument('--script', default='gehen:0.4,drehen:90')
     ap.add_argument('--seconds', type=int, default=15)
     ap.add_argument('--reconnect', action='store_true')
     args = ap.parse_args()
@@ -53,8 +55,8 @@ def main():
     def service(name):
         (run/'service.json').unlink(missing_ok=True)
         p = start([sys.executable, '-B', ROOT/'service/run_deterministic_service.py', '--rundir', run,
-                   '--profile-root', profile, '--world', 'alpha01', '--revision', 'r1', '--line', 'b1',
-                   '--script', 'gehen:0.4,drehen:90'], name)
+                   '--profile-root', profile, '--world', 'alpha01', '--revision', args.revision, '--line', 'b1',
+                   '--script', args.script], name)
         wait_for(lambda: (run/'service.json').is_file(), 10, 'service ready')
         return p
     def check():
