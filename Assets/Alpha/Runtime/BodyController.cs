@@ -150,6 +150,10 @@ namespace Alpha.Runtime
                         error = "turn out of bounds";
                         return false;
                     }
+                    // Preserve conventional signed physical heading. The target stays
+                    // unwrapped for this one relative command, so crossing ±180°
+                    // cannot change the direction or measured angular distance.
+                    Rig.BodyYawDeg = BodyRig.NormalizeYaw(Rig.BodyYawDeg);
                     _targetBodyYawDeg = Rig.BodyYawDeg + cmd.Degrees;
                     break;
 
@@ -291,6 +295,8 @@ namespace Alpha.Runtime
 
         private void Finish(string status, string reason)
         {
+            if (_cmd.Kind == BodyCommandKind.Turn && Rig != null)
+                Rig.BodyYawDeg = BodyRig.NormalizeYaw(Rig.BodyYawDeg);
             _active = false;
             _outcomeNeedsMeasure = true;
             _lastOutcome = new CommandOutcome

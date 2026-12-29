@@ -240,6 +240,28 @@ namespace Alpha.Tests.PlayMode
             Assert.AreEqual(1, _refs.World.WorldSeq >= 0 ? 1 : 0, "start tick gives seq 0");
         }
 
+        [Test]
+        public void RepeatedTurns_KeepYawBoundedAndPreserveRelativeAngle()
+        {
+            _refs.Body.TurnSpeedDegPerSecond = 9000f; // 180 degrees per fixed step
+            _refs.World.StartSimulation();
+            // Deliberately test a pose equivalent to a very large old heading.
+            _refs.Rig.BodyYawDeg = 70470f;
+            float expected = BodyRig.NormalizeYaw(_refs.Rig.BodyYawDeg);
+            for (int i=0; i<1000; i++)
+            {
+                float delta = i % 3 == 0 ? -90f : 90f;
+                Assert.IsTrue(_refs.Body.TryStart(BodyCommand.Turn(delta), out var err),err);
+                _refs.World.StepOnce();
+                Assert.IsTrue(_refs.Body.TryTakeOutcome(out var result));
+                Assert.AreEqual("applied",result.Status);
+                Assert.AreEqual(Mathf.Abs(delta),result.Achieved,.001f);
+                expected = BodyRig.NormalizeYaw(expected+delta);
+                Assert.AreEqual(0f,Mathf.DeltaAngle(expected,_refs.Rig.LastPose.BodyYawDeg),.001f);
+                Assert.Less(Mathf.Abs(_refs.Rig.LastPose.BodyYawDeg),180.001f);
+            }
+        }
+
         [UnityTest]
         public IEnumerator Turn90_ChangesPov_AndPovDiffersFromObserverView_PoseAndImageBound()
         {

@@ -31,6 +31,9 @@ namespace Alpha.Runtime
         public long PoseSeq { get; private set; }
         public PoseSample LastPose { get; private set; }
 
+        /// <summary>Equivalent signed angle, independent of how many turns were executed.</summary>
+        public static float NormalizeYaw(float yaw) => Mathf.Repeat(yaw + 180f, 360f) - 180f;
+
         /// <summary>Writes the pose fields onto the transforms (body yaw + head yaw/pitch, eye anchor).</summary>
         public void ApplyPose()
         {
@@ -67,7 +70,7 @@ namespace Alpha.Runtime
         public void RestorePose(PoseSample pose)
         {
             if (pose == null) return;
-            BodyYawDeg = pose.BodyYawDeg;
+            BodyYawDeg = NormalizeYaw(pose.BodyYawDeg);
             HeadYawDeg = pose.HeadYawDeg;
             HeadPitchDeg = pose.HeadPitchDeg;
             if (Controller != null)
@@ -102,7 +105,7 @@ namespace Alpha.Runtime
         /// <summary>Teleports the feet to a ground position and clears the head (start/reset).</summary>
         public void PlaceAt(Vector3 feet, float bodyYawDeg)
         {
-            BodyYawDeg = bodyYawDeg;
+            BodyYawDeg = NormalizeYaw(bodyYawDeg);
             HeadYawDeg = 0f;
             HeadPitchDeg = 0f;
             transform.position = feet;

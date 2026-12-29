@@ -206,3 +206,16 @@ Langlauf legt ein weiteres Body-Adapter-Problem offen: Körperwinkel sind
 akkumulativ (letztes Resultat 70.470°); bei längeren Serien muss Winkelzustand
 periodisch normalisiert werden, ohne relative Drehungen zu ändern. Keine
 unbegrenzte Dauerbetriebs-Freigabe behauptet. Linux statx-Retest ausstehend.
+
+## Dauerbetrieb: relative Körperdrehungen bleiben begrenzt
+- Der 20-Minuten-Lauf zeigte 70.470° akkumulierten Körperyaw; das würde bei
+  tagelangem Betrieb irgendwann den Pose-Zahlenbereich oder Float-Präzision
+  sprengen. Korrektur ausschließlich im Körperadapter: signed yaw vor Beginn
+  und nach Ende/Unterbrechung einer relativen Drehung normalisieren, beim
+  Wiederherstellen und Platzieren ebenfalls. Während einer einzelnen Drehung
+  bleibt das Ziel unwrapped, damit Drehrichtung und zurückgelegter Winkel
+  beim Überschreiten von ±180° erhalten bleiben. Kein Protokollwechsel.
+- Reale Unity-PlayMode-Regression ab 70.470°: 1000 relative Drehungen ±90°,
+  jede gemessene Wirkung 90°, tatsächliche Pose modulo 360 exakt, abgeschlossene
+  Heading-Werte im Bereich [-180°,180°]. 67/67 EditMode, 24/24 Metal-PlayMode,
+  95/95 Python, Release-Build OK. Erneute reine Player-Abnahme folgt.
