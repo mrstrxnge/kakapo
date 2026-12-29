@@ -305,6 +305,8 @@ class ProviderTests(unittest.TestCase):
             data=received[0]["messages"][1]["content"][1]["image_url"]["url"]
             self.assertEqual(base64.b64decode(data.split(",",1)[1]),png)
             self.assertEqual(received[0]["model"],"fixture")
+            self.assertEqual(received[0]["response_format"]["schema"]["required"],["seen","action"])
+            self.assertFalse(received[0]["response_format"]["schema"]["additionalProperties"])
         finally:
             server.shutdown();server.server_close();worker.join(1)
         for url in ("https://example.com/v1/chat/completions","http://localhost:80/v1/chat/completions",

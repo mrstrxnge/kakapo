@@ -19,6 +19,39 @@ MAX_MODEL_TEXT = 8192
 MAX_IMAGE = 2 * 1024 * 1024
 
 
+def _object(props, required=None):
+    return {"type":"object","properties":props,"required":list(props) if required is None else required,
+            "additionalProperties":False}
+
+
+def _nullable(value):
+    return {"anyOf":[value,{"type":"null"}]}
+
+
+def _action(kind, **fields):
+    return _object({"kind":{"type":"string","const":kind},
+                    **{name:{"type":"number"} for name in fields}})
+
+
+# Constrain local decoding, but keep the Core parser and all the checks as the
+# final authority. See llama.cpp server README (schema-constrained response_format).
+_TEXT={"type":"string"}
+_INT={"type":"integer"}
+_EVIDENCE={"type":"array","items":_INT,"minItems":1,"maxItems":8}
+_LEARN_COMMON={"id":_TEXT,"base_version":_INT,"evidence":_EVIDENCE}
+_LEARN_BODY={"title":_TEXT,"trigger":_TEXT,"steps":{"type":"array","items":_TEXT,"minItems":1,"maxItems":4}}
+DECISION_SCHEMA=_object({
+    "seen":{"type":"string","minLength":1,"maxLength":360},
+    "action":{"anyOf":[_action("gehen",distance_m=None),_action("drehen",degrees=None),
+                       _action("schauen",yaw_deg=None,pitch_deg=None),_action("interagieren"),{"type":"null"}]},
+    "recall":_nullable(_TEXT),"use":_nullable(_TEXT),
+    "learn":{"anyOf":[_object({"op":{"type":"string","const":"create"},**_LEARN_COMMON,**_LEARN_BODY}),
+                      _object({"op":{"type":"string","const":"revise"},**_LEARN_COMMON,**_LEARN_BODY}),
+                      _object({"op":{"type":"string","const":"retire"},**_LEARN_COMMON,"reason":_TEXT}),
+                      {"type":"null"}]},
+}, required=["seen","action"])
+
+
 class LocalVisionProvider:
     """OpenAI-compatible HTTP, literal loopback only. No proxy, redirects or API key."""
     def __init__(self, endpoint: str, model: str, max_tokens: int = 384):
@@ -48,7 +81,7 @@ class LocalVisionProvider:
                                                     base64.b64encode(png).decode("ascii")}}]},
             ],
             "max_tokens": self.max_tokens, "temperature": 0.3, "stream": False,
-            "response_format": {"type":"json_object"},
+            "response_format": {"type":"json_object","schema":DECISION_SCHEMA},
             "chat_template_kwargs": {"enable_thinking": False},
         }
         conn = http.client.HTTPConnection(self.host, self.port, timeout=max(0.1, timeout))
