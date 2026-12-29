@@ -40,11 +40,14 @@ def main():
     ap.add_argument('--revision', choices=('r1','r2'), default='r2')
     ap.add_argument('--script', default='gehen:0.4,drehen:90')
     ap.add_argument('--reconnect-script', default=None, help='optional policy script after service restart')
+    ap.add_argument('--repeat-from', type=int, default=None, help='test only: setup prefix once, repeat this script tail')
+    ap.add_argument('--think-ms', type=int, default=0, help='delay synthetic decisions to a bounded stress rate')
     ap.add_argument('--min-interaction-cycles', type=int, default=0, help='r2 only: verify at least N pickup and placement results')
     ap.add_argument('--seconds', type=int, default=15)
     ap.add_argument('--reconnect', action='store_true')
     args = ap.parse_args()
     if args.seconds < 8: ap.error('minimum 8 seconds')
+    if not 0 <= args.think_ms <= 1000: ap.error('think-ms must be 0..1000')
     if args.min_interaction_cycles < 0 or (args.min_interaction_cycles and args.revision != 'r2'): ap.error('interaction cycles require r2')
     if not args.player.is_file(): ap.error('player executable missing')
     work = pathlib.Path(tempfile.mkdtemp(prefix='kakapo-player-probe-'))
@@ -55,11 +58,11 @@ def main():
         log = (work/(name+'.stdout')).open('wb'); logs.append(log)
         p = subprocess.Popen([str(x) for x in command], stdout=log, stderr=subprocess.STDOUT)
         procs.append(p); return p
-    def service(name, script):
+    def service(name, script, repeat_from=None):
         (run/'service.json').unlink(missing_ok=True)
         p = start([sys.executable, '-B', ROOT/'service/run_deterministic_service.py', '--rundir', run,
                    '--profile-root', profile, '--world', 'alpha01', '--revision', args.revision, '--line', 'b1',
-                   '--script', script], name)
+                   '--script', script, '--think-ms', args.think_ms, *(['--repeat-from', repeat_from] if repeat_from is not None else [])], name)
         wait_for(lambda: (run/'service.json').is_file(), 10, 'service ready')
         return p
     def check():
@@ -80,7 +83,7 @@ def main():
     summary = {'work': str(work), 'samples': [], 'service_kill': None}
     print('WORK', work, flush=True)
     try:
-        s = service('service-1', args.script)
+        s = service('service-1', args.script, args.repeat_from)
         p = start([args.player.resolve(), '-batchmode', '-logFile', work/'player.log', '-kakapoRunDir', run], 'player')
         wait_for(lambda: any(r['type']=='result' for r in records(life_j)), 30, 'real Player result')
         start_time = time.monotonic(); next_sample = 0; restarted = False
@@ -89,7 +92,8 @@ def main():
             if p.poll() is not None or s.poll() is not None: raise RuntimeError('unexpected process exit')
             if args.reconnect and not restarted and elapsed >= args.seconds/2:
                 before = records(world_j)[-1]['seq']; t = time.monotonic(); s.kill(); s.wait(10)
-                time.sleep(2); s = service('service-2', args.script if args.reconnect_script is None else args.reconnect_script)
+                time.sleep(2); s = service('service-2', args.script if args.reconnect_script is None else args.reconnect_script,
+                            args.repeat_from if args.reconnect_script is None else None)
                 wait_for(lambda: bool(records(life_j)) and records(life_j)[-1]['seq'] > before+2, 60, 'reconnect progress')
                 summary['service_kill'] = {'seq_before': before, 'reconnect_s': round(time.monotonic()-t, 2)}
                 restarted = True
