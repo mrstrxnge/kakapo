@@ -108,8 +108,10 @@ class SingleFlight:
             try:
                 reply = self.provider.complete(system, context, png, budget)
                 result.put_nowait((True, reply))
+            except ProviderError as exc:
+                result.put_nowait((False, str(exc)))
             except Exception:
-                result.put_nowait((False, None))
+                result.put_nowait((False, "model provider failed"))
             finally:
                 with self._lock:
                     self._busy = False
@@ -125,8 +127,10 @@ class SingleFlight:
             ok, reply = result.get(timeout=max(0, deadline - time.monotonic()))
         except queue.Empty:
             raise ProviderError("model deadline exceeded") from None
-        if not ok or time.monotonic() >= deadline:
-            raise ProviderError("model unavailable or late")
+        if time.monotonic() >= deadline:
+            raise ProviderError("model deadline exceeded")
+        if not ok:
+            raise ProviderError(reply)
         if not isinstance(reply, str) or not 0 < len(reply.encode("utf-8")) <= MAX_MODEL_TEXT:
             raise ProviderError("malformed model text")
         return reply

@@ -85,9 +85,11 @@ class LearningPolicy:
         print("LEARNING_LOCKED " + self.fault, flush=True)
         return []
 
-    def _reject(self):
+    def _reject(self, error):
         self.stats["rejected"] += 1
-        print("LEARNING_REJECTED invalid, unavailable or late decision", flush=True)
+        # Controlled diagnostics only: never print arbitrary model text.
+        reason = str(error)[:160] if isinstance(error,(ProviderError,LearningError)) else type(error).__name__
+        print("LEARNING_REJECTED " + reason, flush=True)
         return []
 
     def decide(self, observe, png, header):
@@ -191,7 +193,7 @@ class LearningPolicy:
         except sqlite3.Error as exc:
             return self._fail(exc)
         except (ProviderError, LearningError, contract.ContractError, ValueError, TypeError, KeyError) as exc:
-            return self._reject()
+            return self._reject(exc)
         except Exception as exc:
             return self._fail(exc)
 
