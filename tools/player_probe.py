@@ -39,10 +39,13 @@ def main():
     ap.add_argument('--player', type=pathlib.Path, default=ROOT/'out/player/Kakapo.app/Contents/MacOS/Kakapo')
     ap.add_argument('--revision', choices=('r1','r2'), default='r2')
     ap.add_argument('--script', default='gehen:0.4,drehen:90')
+    ap.add_argument('--reconnect-script', default=None, help='optional policy script after service restart')
+    ap.add_argument('--min-interaction-cycles', type=int, default=0, help='r2 only: verify at least N pickup and placement results')
     ap.add_argument('--seconds', type=int, default=15)
     ap.add_argument('--reconnect', action='store_true')
     args = ap.parse_args()
     if args.seconds < 8: ap.error('minimum 8 seconds')
+    if args.min_interaction_cycles < 0 or (args.min_interaction_cycles and args.revision != 'r2'): ap.error('interaction cycles require r2')
     if not args.player.is_file(): ap.error('player executable missing')
     work = pathlib.Path(tempfile.mkdtemp(prefix='kakapo-player-probe-'))
     run, profile = work/'run', work/'profile'
@@ -52,11 +55,11 @@ def main():
         log = (work/(name+'.stdout')).open('wb'); logs.append(log)
         p = subprocess.Popen([str(x) for x in command], stdout=log, stderr=subprocess.STDOUT)
         procs.append(p); return p
-    def service(name):
+    def service(name, script):
         (run/'service.json').unlink(missing_ok=True)
         p = start([sys.executable, '-B', ROOT/'service/run_deterministic_service.py', '--rundir', run,
                    '--profile-root', profile, '--world', 'alpha01', '--revision', args.revision, '--line', 'b1',
-                   '--script', args.script], name)
+                   '--script', script], name)
         wait_for(lambda: (run/'service.json').is_file(), 10, 'service ready')
         return p
     def check():
@@ -77,7 +80,7 @@ def main():
     summary = {'work': str(work), 'samples': [], 'service_kill': None}
     print('WORK', work, flush=True)
     try:
-        s = service('service-1')
+        s = service('service-1', args.script)
         p = start([args.player.resolve(), '-batchmode', '-logFile', work/'player.log', '-kakapoRunDir', run], 'player')
         wait_for(lambda: any(r['type']=='result' for r in records(life_j)), 30, 'real Player result')
         start_time = time.monotonic(); next_sample = 0; restarted = False
@@ -86,13 +89,17 @@ def main():
             if p.poll() is not None or s.poll() is not None: raise RuntimeError('unexpected process exit')
             if args.reconnect and not restarted and elapsed >= args.seconds/2:
                 before = records(world_j)[-1]['seq']; t = time.monotonic(); s.kill(); s.wait(10)
-                time.sleep(2); s = service('service-2')
+                time.sleep(2); s = service('service-2', args.script if args.reconnect_script is None else args.reconnect_script)
                 wait_for(lambda: bool(records(life_j)) and records(life_j)[-1]['seq'] > before+2, 60, 'reconnect progress')
                 summary['service_kill'] = {'seq_before': before, 'reconnect_s': round(time.monotonic()-t, 2)}
                 restarted = True
             if elapsed >= next_sample:
                 world, life = check()
-                sample = {'seconds':round(elapsed,1),'world_records':len(world),'life_records':len(life),
+                sim_ms=world[-1]['sim_ms'] if world else 0
+                if summary['samples']:
+                    previous=summary['samples'][-1]
+                    assert len(world)>previous['world_records'] and sim_ms>previous['sim_ms'], 'world stopped progressing during active soak (pause/fall/lock)'
+                sample = {'seconds':round(elapsed,1),'world_records':len(world),'life_records':len(life),'sim_ms':sim_ms,
                           'player_rss_kib':rss(p.pid),'service_rss_kib':rss(s.pid),
                           'world_bytes':world_j.stat().st_size,'life_bytes':life_j.stat().st_size}
                 summary['samples'].append(sample); print('SAMPLE',json.dumps(sample),flush=True)
@@ -100,6 +107,23 @@ def main():
             time.sleep(.2)
         world, life = check(); counts=collections.Counter(r['type'] for r in world)
         assert counts['result'] >= 2 and counts['progress'] >= 1, 'no measured cycle'
+        assert len(world)>summary['samples'][-1]['world_records'] and world[-1]['sim_ms']>summary['samples'][-1]['sim_ms'], 'world stopped before soak completion'
+        if args.min_interaction_cycles:
+            actions={}
+            held=False
+            interactions=collections.Counter()
+            for r in world:
+                if r['type']=='accept': actions[r['op']]=r['action']['kind']
+                if r['type'] not in ('result','progress'): continue
+                if r['type']=='result' and actions[r['op']]=='interagieren':
+                    if r['status']=='applied':
+                        assert r['sensed'].get('contact') is True, 'applied interaction without contact'
+                        held=not held
+                        interactions['pickup' if held else 'place']+=1
+                    else: interactions[r['status']]+=1
+                assert r['sensed']['load']==('present' if held else 'none'), 'invalid physical load transition'
+            assert min(interactions['pickup'],interactions['place'])>=args.min_interaction_cycles, 'too few real interaction cycles'
+            summary['interaction_counts']=dict(interactions)
         assert len(world)-len(life) < 10, 'service lag exceeds ten records'
         assert not args.reconnect or restarted, 'reconnect not exercised'
         image_proofs=images()

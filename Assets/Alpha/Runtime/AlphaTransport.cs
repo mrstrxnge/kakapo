@@ -173,6 +173,19 @@ namespace Alpha.Runtime
 
         public const int MaxImageBytes = 2 * 1024 * 1024;
         public const int ImageChunkBytes = 3072; // base64 <= strict JSON's 4096-char limit
+#if KAKAPO_AUDIT_PROBE
+        internal Action AuditAfterFirstImageChunk;
+#endif
+
+        private bool ObservationDeadlineExceeded()
+        {
+            // A partial observation is scoped to the current connection. It
+            // cannot be retried on that connection or relabelled; break the
+            // session so the gate performs ordinary link-loss reconciliation.
+            LastError = "image transfer deadline";
+            Disconnect();
+            return false;
+        }
 
         /// <summary>Send one complete image bound to its observation, then the observation itself.
         /// The receiving service must not propose until all bytes and their SHA256 match.</summary>
@@ -196,12 +209,21 @@ namespace Alpha.Runtime
                 if (!Send(begin)) return false;
                 for (int offset = 0; offset < png.Length; offset += ImageChunkBytes)
                 {
-                    if (deadline.ElapsedMilliseconds > 2000) { LastError = "image transfer deadline"; return false; }
+                    if (deadline.ElapsedMilliseconds > 2000) return ObservationDeadlineExceeded();
                     int count = Math.Min(ImageChunkBytes, png.Length - offset);
                     string data = Convert.ToBase64String(png, offset, count);
                     if (!Send("{\"ctl\":\"image_chunk\"," + binding + ",\"offset\":" + JsonOut.Int(offset) +
                               ",\"data\":" + JsonOut.Str(data) + "}")) return false;
+#if KAKAPO_AUDIT_PROBE
+                    if (offset == 0 && AuditAfterFirstImageChunk != null)
+                    {
+                        var probe = AuditAfterFirstImageChunk;
+                        AuditAfterFirstImageChunk = null;
+                        probe();
+                    }
+#endif
                 }
+                if (deadline.ElapsedMilliseconds > 2000) return ObservationDeadlineExceeded();
                 return Send(MessageWriter.ToJson(observe));
             }
         }
