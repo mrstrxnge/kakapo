@@ -1,0 +1,98 @@
+{
+  "name": "result_wrong_frame",
+  "valid": false,
+  "records": [
+    {
+      "v": 1,
+      "type": "tick",
+      "session": "s1",
+      "world": "w2",
+      "revision": "r3",
+      "line": "b1",
+      "generation": 1,
+      "seq": 0,
+      "sim_ms": 0,
+      "from_ms": 0
+    },
+    {
+      "v": 1,
+      "type": "tick",
+      "session": "s1",
+      "world": "w2",
+      "revision": "r3",
+      "line": "b1",
+      "generation": 1,
+      "seq": 1,
+      "sim_ms": 100,
+      "from_ms": 0
+    },
+    {
+      "v": 1,
+      "type": "accept",
+      "session": "s1",
+      "world": "w2",
+      "revision": "r3",
+      "line": "b1",
+      "generation": 1,
+      "seq": 2,
+      "sim_ms": 100,
+      "from_ms": 100,
+      "op": "o1",
+      "base_seq": 1,
+      "frame": "f5",
+      "pose_seq": 5,
+      "action": {
+        "kind": "gehen",
+        "distance_m": 0.4
+      }
+    },
+    {
+      "v": 1,
+      "type": "progress",
+      "session": "s1",
+      "world": "w2",
+      "revision": "r3",
+      "line": "b1",
+      "generation": 1,
+      "op": "o1",
+      "frame": "f5",
+      "seq": 3,
+      "sim_ms": 200,
+      "from_ms": 100,
+      "pose_seq": 9,
+      "sensed": {
+        "contact": false,
+        "load": "none"
+      }
+    },
+    {
+      "v": 1,
+      "type": "result",
+      "session": "s1",
+      "world": "w2",
+      "revision": "r3",
+      "line": "b1",
+      "generation": 1,
+      "frame": "f6",
+      "op": "o1",
+      "seq": 4,
+      "status": "applied",
+      "sim_ms": 300,
+      "sensed": {
+        "contact": false,
+        "load": "none"
+      },
+      "pose_seq": 12,
+      "base_seq": 1,
+      "from_ms": 200,
+      "pose": {
+        "x": 0,
+        "y": 0,
+        "z": -1.4,
+        "body_yaw_deg": 0,
+        "head_yaw_deg": 0,
+        "head_pitch_deg": 0
+      }
+    }
+  ]
+}

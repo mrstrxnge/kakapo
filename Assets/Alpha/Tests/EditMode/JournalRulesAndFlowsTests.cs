@@ -77,7 +77,7 @@ namespace Alpha.Tests.EditMode
         public void SharedFlows_EnforceTheSameOperationInvariants()
         {
             string[] files = Directory.GetFiles(FlowDir, "*.json");
-            Assert.GreaterOrEqual(files.Length, 7, "shared flow fixtures missing");
+            Assert.GreaterOrEqual(files.Length, 12, "shared flow fixtures missing");
             int checkedFlows = 0;
             foreach (string file in files)
             {
@@ -131,7 +131,7 @@ namespace Alpha.Tests.EditMode
                 }
                 checkedFlows++;
             }
-            Assert.GreaterOrEqual(checkedFlows, 7);
+            Assert.GreaterOrEqual(checkedFlows, 12);
         }
 
         // ------------------------------------------------------------------ restore invariants (STOP case 2)

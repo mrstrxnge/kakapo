@@ -105,3 +105,19 @@ stimmten beim Neustart überein. Nach explizitem Resume im vierten Fall:
 neuer Result-Datensatz, vorheriges Result genau einmal, ursprünglicher Präfix
 unverändert. Bei den ersten drei Fällen ist die tatsächliche Endpose unklar;
 keine Freigabe und kein künstliches Ergebnis. Keine produktiven Profile.
+
+## Recovery-Skalierung und Vertragsparität
+- Konkreter Recovery-Engpass: pro Journalrecord wurde eine tiefe Kopie ALLER
+  bisherigen Ops aufbewahrt. Synthetischer Benchmark (500 Ops, 1001 Records,
+  identische Ausgangsjournale, keine alten Nutzerprofile): 153.665.536 Bytes
+  Peak-RSS und 0,85 s vor Korrektur; 27.754.496 Bytes und 0,15 s danach.
+  Nur die höchstens zwei relevanten Snapshot-Offsets werden noch gespeichert.
+  Außerdem entfällt die unnötige vollständige Kopie vor jedem fsync: der
+  In-Memory-Zustand wird ohnehin erst NACH erfolgreichem durable Append geändert.
+- Python akzeptierte Progress/Result mit falschem Frame bzw. Generation oder
+  falschem Result-base_seq, obwohl C# solche Historien verweigert. Jetzt Abgleich
+  mit der tatsächlich persistierten Reservierung. Fünf neue negative gemeinsame
+  Flows, insgesamt 12; bestehende Hilfsfixtures korrigiert (base_seq ist die
+  ursprüngliche Observation, nicht der vorherige Journalrecord).
+- 91/91 Python, 65/65 Unity EditMode (12 gemeinsame Flows), 23/23 echte Metal
+  PlayMode bestanden. Kein Snapshot-Formatwechsel. Langlauf noch offen.

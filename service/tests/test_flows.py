@@ -17,7 +17,7 @@ FLOW_DIR = REPO / "docs" / "contract" / "flows"
 class SharedFlowTests(unittest.TestCase):
     def test_all_shared_flows(self):
         paths = sorted(FLOW_DIR.glob("*.json"))
-        self.assertEqual(len(paths), 7)
+        self.assertGreaterEqual(len(paths), 12)
         for path in paths:
             flow = json.loads(path.read_text(encoding="utf-8"))
             with self.subTest(flow=flow["name"]):

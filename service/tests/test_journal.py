@@ -50,12 +50,12 @@ def tick(seq, from_ms, sim_ms, *, world="w2", revision="r3", line="b1", session=
 
 
 def result(seq, from_ms, sim_ms, *, op="o32", status="applied", world="w2", revision="r3",
-           line="b1", session="s7", generation=4):
+           line="b1", session="s7", generation=4, base_seq=0, frame="f19"):
     return parse_message(json.dumps({
         "v": 1, "type": "result", "session": session, "world": world, "revision": revision,
-        "line": line, "generation": generation, "frame": "f19", "op": op, "seq": seq,
+        "line": line, "generation": generation, "frame": frame, "op": op, "seq": seq,
         "status": status, "sim_ms": sim_ms, "sensed": {"contact": True, "load": "present"},
-        "pose_seq": 81, "base_seq": seq - 1, "from_ms": from_ms,
+        "pose_seq": 81, "base_seq": base_seq, "from_ms": from_ms,
     }))
 
 
@@ -248,10 +248,10 @@ class JournalTest(unittest.TestCase):
         j.apply_world_event(tick(0, 0, 0))
         j.apply_world_event(tick(1, 0, 50))
         j.apply_world_event(accept(2, 50, 50, base_seq=1))
-        j.apply_world_event(result(3, 50, 250))
-        self.assertEqual(j.apply_world_event(result(3, 50, 250)), "duplicate")
+        j.apply_world_event(result(3, 50, 250, base_seq=1))
+        self.assertEqual(j.apply_world_event(result(3, 50, 250, base_seq=1)), "duplicate")
         with self.assertRaises(JournalError):
-            j.apply_world_event(result(3, 50, 250, status="aborted"))
+            j.apply_world_event(result(3, 50, 250, base_seq=1, status="aborted"))
         self.assertTrue(j.locked)
 
     def test_invalid_input_does_not_lock_the_journal(self):
@@ -300,7 +300,7 @@ class JournalTest(unittest.TestCase):
         self.assertEqual(j.binding["world"], "w2")
 
         # nested result payload mutated by the caller is not stored either
-        res = result(3, 100, 250, op="o32")
+        res = result(3, 100, 250, op="o32", base_seq=1)
         j.apply_world_event(accept(2, 100, 100, op="o32", base_seq=1))
         j.apply_world_event(res)
         res.sensed.contact = False
@@ -364,7 +364,7 @@ class JournalTest(unittest.TestCase):
         plain.apply_world_event(accept(1, 0, 0, op="o1", base_seq=0))
         plain.apply_world_event(result(2, 0, 100, op="o1"))
         plain.apply_world_event(accept(3, 100, 100, op="o2", base_seq=2))
-        plain.apply_world_event(result(4, 100, 200, op="o2"))
+        plain.apply_world_event(result(4, 100, 200, op="o2", base_seq=2))
         self.assertEqual((plain.last_seq, plain.elapsed_ms), (4, 200))
 
         # replaying the identical result is a duplicate no-op, not a second result
@@ -458,7 +458,7 @@ class JournalTest(unittest.TestCase):
         j.apply_world_event(tick(1, 0, 100))
         j.apply_world_event(tick(2, 100, 150))
         j.apply_world_event(accept(3, 150, 150, op="o32", base_seq=2))
-        j.apply_world_event(result(4, 150, 300))
+        j.apply_world_event(result(4, 150, 300, base_seq=2))
         self.assertEqual([m.seq for m in j.reconcile(0)], [1, 2, 3, 4])
         self.assertEqual([m.seq for m in j.reconcile(1)], [2, 3, 4])
         self.assertEqual([m.seq for m in j.reconcile(2)], [3, 4])
@@ -506,7 +506,7 @@ class JournalTest(unittest.TestCase):
         multiple.apply_world_event(accept(1, 0, 0, op="o1", base_seq=0))
         multiple.apply_world_event(result(2, 0, 100, op="o1"))
         multiple.apply_world_event(accept(3, 100, 100, op="o2", base_seq=2))
-        multiple.apply_world_event(result(4, 100, 150, op="o2"))
+        multiple.apply_world_event(result(4, 100, 150, op="o2", base_seq=2))
         multiple.apply_world_event(tick(5, 150, 200))
         self.assertEqual(multiple.pending_acks, (2, 4))
         self.assertEqual([m.seq for m in multiple.reconcile(5)], [2, 4])
@@ -885,6 +885,31 @@ class AcceptJournalTests(_JournalCase):
             "reserved_seq": 1, "result_seq": 3, "status": "done",
         })
         self.assertEqual((j.last_seq, j.elapsed_ms, j.pending_acks), (3, 400, (3,)))
+
+    def test_replay_only_keeps_requested_snapshot_checkpoints(self):
+        # The old implementation retained a deep copy of all operations at every
+        # record, making a long cold restart quadratic in memory.
+        j = self.create()
+        j.apply_world_event(tick(0, 0, 0))
+        for i in range(24):
+            base = 2*i
+            op = f"o{i}"
+            j.apply_world_event(accept(base+1, i*100, i*100, op=op, base_seq=base))
+            j.apply_world_event(result(base+2, i*100, (i+1)*100, op=op, base_seq=base))
+        before = j.snapshot()
+        j.close()
+        original_replay = LifeJournal._replay_journal
+        def checked_replay(instance, checkpoints):
+            history, corruption = original_replay(instance, checkpoints)
+            self.assertEqual(len(checkpoints), 2)
+            self.assertEqual(set(history), checkpoints)
+            self.assertIsNone(corruption)
+            return history, corruption
+        with mock.patch.object(LifeJournal, "_replay_journal", autospec=True,
+                               side_effect=checked_replay):
+            j = self.load()
+        self.assertEqual(j.snapshot(), before)
+        self.assertFalse(j.locked)
 
     def test_duplicate_accept_same_seq_identical_is_noop_and_new_seq_locks(self):
         j = self.create()

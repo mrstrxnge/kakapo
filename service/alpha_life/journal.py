@@ -417,7 +417,10 @@ class LifeJournal:
         self._elapsed_ms = 0
         self._pending_acks = []
         self._ops = {}
-        hist, corruption = self._replay_journal()
+        # Only the two actual snapshot offsets are compared with the replay.
+        # Keeping an entire copy of all operations at every history offset is quadratic.
+        checkpoints = {snap["records"] for snap in (primary, backup) if snap is not None}
+        hist, corruption = self._replay_journal(checkpoints)
         processed = len(self._records)
 
         chosen = None
@@ -541,14 +544,15 @@ class LifeJournal:
                 self._locked = True
                 self._lock_reason = f"could not persist recovered state: {exc}"
 
-    def _replay_journal(self):
+    def _replay_journal(self, checkpoints):
         """Rebuild state from the intact prefix of journal.jsonl.
 
-        Returns (hist, corruption): hist[n] = (sim_ms, elapsed_ms, binding) after
-        n records; corruption is None or the first bad line. An unterminated
+        Returns (hist, corruption): hist contains only requested snapshot offsets;
+        each value is (sim_ms, elapsed_ms, binding, ops) after n records.
+        Corruption is None or the first bad line. An unterminated
         trailing append (torn write) was never confirmed and is discarded.
         """
-        hist = [(0, 0, None, {})]
+        hist = {0: (0, 0, None, {})} if 0 in checkpoints else {}
         path = self.journal_path
         if not path.exists():
             return hist, None
@@ -577,9 +581,11 @@ class LifeJournal:
                 corruption = f"journal line {idx + 1} is inconsistent: {exc}"
                 break
             self._commit(record, canonical_record(record), track_delivery=False)
-            hist.append((self._sim_ms, self._elapsed_ms,
-                         dict(self._binding) if self._binding is not None else None,
-                         copy.deepcopy(self._ops)))
+            offset = idx + 1
+            if offset in checkpoints:
+                hist[offset] = (self._sim_ms, self._elapsed_ms,
+                                dict(self._binding) if self._binding is not None else None,
+                                copy.deepcopy(self._ops))
         if tail:
             try:
                 with open(path, "r+b") as fh:
@@ -668,6 +674,16 @@ class LifeJournal:
                     f"second result for op '{record.op}': a result is the single end result of an op",
                     code=ErrorCode.ProtocolConflict,
                 )
+        if record.kind in ("progress", "result"):
+            # Use the actual durable accept, not the latest session/frame or an
+            # untrusted proposal. This mirrors C# WorldJournalRules.Validate.
+            reserved = parse_message(self._records[entry["reserved_seq"]])
+            if (record.frame != reserved.frame or record.generation != reserved.generation
+                    or (record.kind == "result" and record.base_seq != reserved.base_seq)):
+                raise JournalError(
+                    f"{record.kind} binding differs from reservation at seq {record.seq}",
+                    code=ErrorCode.BadValue,
+                )
         return None
 
     def _commit(self, record: Message, text: str, track_delivery: bool = True) -> None:
@@ -702,25 +718,6 @@ class LifeJournal:
             # Only an end result opens a delivery; ticks and progress never wait
             # for an acknowledgement.
             self._pending_acks.append(record.seq)
-
-    def _capture(self):
-        return (
-            len(self._records),
-            self._sim_ms,
-            self._elapsed_ms,
-            list(self._pending_acks),
-            dict(self._binding) if self._binding is not None else None,
-            copy.deepcopy(self._ops),
-        )
-
-    def _restore(self, saved) -> None:
-        count, sim_ms, elapsed_ms, pending, binding, ops = saved
-        del self._records[count:]
-        self._sim_ms = sim_ms
-        self._elapsed_ms = elapsed_ms
-        self._pending_acks = pending
-        self._binding = binding
-        self._ops = ops
 
     def _lock_and_raise(self, message: str, code: str | None = None):
         self._locked = True
@@ -772,21 +769,18 @@ class LifeJournal:
         if duplicate:
             return DUPLICATE
 
-        saved = self._capture()
+        # No in-memory mutation occurs until the durable append succeeds.
         try:
             self._append_journal(text + "\n")
         except _JournalPoisoned as exc:
             # The journal file is no longer the file this writer owns or the
             # partial line could not be rolled back: restore memory and lock.
-            self._restore(saved)
             self._lock_and_raise(str(exc), ErrorCode.InvalidState)
         except JournalError:
-            self._restore(saved)
             raise
         except OSError as exc:
             # Append failure was rolled back (truncated + fsync'd) by
             # _append_journal: no phantom record, journal stays writable.
-            self._restore(saved)
             raise JournalError(f"could not persist journal: {exc}") from exc
 
         # Commit point passed: the fsync'd journal line is durable. From here
@@ -1119,7 +1113,7 @@ def _read_snapshot_file(path: Path):
 
 def _snapshot_matches(snap: dict, hist) -> bool:
     records = snap["records"]
-    if records >= len(hist):
+    if records not in hist:
         return False
     sim_ms, elapsed_ms, binding, ops = hist[records]
     if snap["sim_ms"] != sim_ms or snap["elapsed_ms"] != elapsed_ms:
