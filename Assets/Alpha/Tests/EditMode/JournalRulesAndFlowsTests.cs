@@ -366,6 +366,37 @@ namespace Alpha.Tests.EditMode
         }
 
         [Test]
+        public void FileJournal_BlankCommittedLine_IsCorruption()
+        {
+            MakeRecords(out string path);
+            File.AppendAllText(path, "\n");
+            string before = File.ReadAllText(path);
+            Assert.IsFalse(FileWorldJournal.Open(path, false, out var j, out var error));
+            Assert.IsFalse(FileWorldJournal.TryLoad(path, out var loaded, out error));
+            Assert.AreEqual(before, File.ReadAllText(path));
+        }
+
+        [Test]
+        public void FileJournal_ReplacedPath_PoisonsWriterAndDoesNotAppend()
+        {
+            MakeRecords(out string path);
+            byte[] original=File.ReadAllBytes(path);
+            Assert.IsTrue(FileWorldJournal.Open(path, false, out var journal, out var error), error);
+            try
+            {
+                string moved=path+".moved";
+                File.Move(path,moved);
+                File.WriteAllBytes(path,original);
+                long size=new FileInfo(moved).Length;
+                Assert.IsFalse(journal.TryAppend(Tick(2,200,100),out error));
+                Assert.IsTrue(journal.Poisoned);
+                Assert.AreEqual(size,new FileInfo(moved).Length);
+                Assert.AreEqual(size,new FileInfo(path).Length);
+            }
+            finally { journal.Close(); }
+        }
+
+        [Test]
         public void FileJournal_CorruptCommittedLine_FailsOpenWithoutModification()
         {
             MakeRecords(out string path);

@@ -153,3 +153,29 @@ keine Freigabe und kein künstliches Ergebnis. Keine produktiven Profile.
   nach PNG-/Wire-Änderung erneut 4/4 PASS. Development-Player kompiliert
   Prüfcode ausschließlich mit explizitem `KAKAPO_AUDIT_PROBE` Build-Define;
   kein versehentliches Aktivieren für normale Player.
+
+## Dateisystem-Ownership: echter Release-Player-Fault
+- Reproduzierter P0 auf c6c8998: extern im isolierten Run-Dir Journal umbenannt
+  und gleich große Kopie unter altem Pfad angelegt. Player und Dienst schrieben
+  weiter (5243 → 17332 Bytes im umbenannten Inode, alter sichtbarer Pfad blieb
+  5243 Bytes). Ein fsync auf einem verwaisten Handle ist kein gültiger Commit
+  des vorgesehenen Weltjournals.
+- Dateiadapter isoliert gehärtet: native exklusive `flock`-Sperre auf Unix plus
+  FileShare.None; Betriebssystem-Dateiidentität (Device+Inode, Dateityp, Länge)
+  vor und nach Commit, Modifikations-/Änderungsstempel vor Append. Austausch,
+  Entfernung oder unerwartete Änderung vergiftet den Writer und sperrt die Welt.
+  Kein künstlicher Erfolg, keine Neuerzeugung eines verschwundenen Journals.
+  Mac benutzt die vorhandene stat64/fstat64-ABI, Linux die stabile statx-UAPI
+  (siehe Linux-Kernel `include/uapi/linux/stat.h`); Linux-Retest ausstehend.
+  Windows bleibt ungetestet, FileShare.None schützt dort den offenen Pfad.
+- Leere vollständige Journalzeile ist jetzt wie in Python Korruption; UTF-8
+  strikt. Zwei neue Editor-Regressionen: blanke Zeile und gleichermaßen große
+  Ersatzdatei. 67/67 EditMode, 23/23 echte Metal-PlayMode, 95/95 Python.
+- Reale Release-Player-Fault-Matrix `tools/player_storage_probe.py`: Austausch,
+  Entfernen, gleich große In-Place-Änderung **3/3 PASS**. Player blieb am Leben,
+  Welt und Dienst stoppten nach StorageFailed, kein weiteres Commit und keine
+  Wiedererzeugung der entfernten Datei. Normaler 12-s-Echtlauf 230/230 Journale,
+  14 Motorresultate, reale 448×336 PNGs auf beiden Dienstverbindungen;
+  Dienst-SIGKILL/Restart mit neuem Fortschritt 2,66 s. 4/4 exakte Player-SIGKILLs
+  erneut PASS. Der unabhängige C#/.NET-10-Mac-TCP-Kill-Probe läuft jetzt ebenfalls
+  durch (native flock statt nicht unterstütztem FileStream.Lock).

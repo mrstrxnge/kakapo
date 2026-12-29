@@ -139,6 +139,7 @@ namespace Alpha.Runtime
         private void Block(string reason)
         {
             LastError = reason;
+            Debug.LogWarning("WORLD_LINK_BLOCKED: " + reason);
             State = LinkState.Blocked;
             AuditState("blocked");
             LastStatus = "GESPERRT";
