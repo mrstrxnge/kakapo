@@ -11,6 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from alpha_learning.policy import LearningService
+from alpha_learning.experience import body_sense
+from alpha_life.contract import Pose
 from alpha_learning.provider import LocalVisionProvider, ProviderError, SingleFlight
 from alpha_life.deterministic import DeterministicService
 from test_service import synthetic_png, send_image, _replay
@@ -284,6 +286,19 @@ class LearningTests(unittest.TestCase):
             self.assertEqual(other.journal.last_seq,0)
         finally:
             other.close_learning()
+
+
+class BodySenseTests(unittest.TestCase):
+    def test_only_relative_measured_body_deltas_no_absolute_pose(self):
+        start=Pose(100,10,-70,90,20,-10)
+        end=Pose(100.4,10.05,-70.2,100,30,-15)
+        sense=body_sense(start,end)
+        self.assertEqual(sense["head_yaw_deg"],30)
+        self.assertEqual(sense["confirmed_net_delta"],{
+            "forward_m":0.4,"side_m":0.2,"vertical_m":0.05,
+            "body_turn_deg":10,"head_yaw_change_deg":10,"head_pitch_change_deg":-5})
+        self.assertEqual(body_sense(None,end),{"head_yaw_deg":30,"head_pitch_deg":-15})
+        self.assertIsNone(body_sense(start,None))
 
 
 class ProviderTests(unittest.TestCase):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from collections import deque
 from alpha_life.contract import message_to_dict
 from alpha_life.journal import canonical_record
@@ -22,6 +23,30 @@ def matching_pair(accept, result):
     return (accept.seq < result.seq and
             all(getattr(accept, field) == getattr(result, field)
                 for field in ("op", "session", "generation", "frame", "base_seq", "world", "line", "revision")))
+
+
+def body_sense(start, end):
+    """Own relative head orientation and net delta between durable poses.
+
+    Never exposes absolute world position/heading or pretends to know an
+    unmeasured starting pose/path. A head angle is relative to the body.
+    """
+    if end is None:
+        return None
+    own = {"head_yaw_deg":round(end.head_yaw_deg,2),
+           "head_pitch_deg":round(end.head_pitch_deg,2)}
+    if start is not None:
+        yaw=math.radians(start.body_yaw_deg)
+        dx,dz=end.x-start.x,end.z-start.z
+        own["confirmed_net_delta"]={
+            "forward_m":round(dx*math.sin(yaw)+dz*math.cos(yaw),3),
+            "side_m":round(dx*math.cos(yaw)-dz*math.sin(yaw),3),
+            "vertical_m":round(end.y-start.y,3),
+            "body_turn_deg":round((end.body_yaw_deg-start.body_yaw_deg+180)%360-180,2),
+            "head_yaw_change_deg":round(end.head_yaw_deg-start.head_yaw_deg,2),
+            "head_pitch_change_deg":round(end.head_pitch_deg-start.head_pitch_deg,2),
+        }
+    return own
 
 
 class ExperienceIndex:
@@ -47,10 +72,13 @@ class ExperienceIndex:
                     decision = self.store.own_decision(accept)
                     if decision is not None:
                         a, r = message_to_dict(accept), message_to_dict(record)
+                        base = self.journal.record_at(accept.base_seq)
+                        own = body_sense(base.pose if base else None, record.pose)
                         self.recent.append({
                             "id": record.seq, "sim_ms": record.sim_ms,
                             "action": a["action"], "status": record.status,
                             "sensed": r.get("sensed", {}),
+                            **({"own_body_sense":own} if own is not None else {}),
                             "seen_hypothesis": decision["seen"],
                             "used_skill": decision["used_skill"],
                             "_ref": reference(accept, record),

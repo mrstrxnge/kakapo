@@ -26,6 +26,9 @@ Your only physical actions are:
 No other tool, object ID, coordinate target or external access exists.
 Decide from your image and own confirmed experience. Outcomes describe what
 really happened; a proposal or perception is not a fact about an effect.
+Own head angles are relative to the body. Confirmed net body changes are
+relative measurements, not map coordinates. A smaller or absent effect is
+also an experience; you may adapt or do nothing.
 Output ONE JSON object: {"seen":"brief visual interpretation","action":<one action or null>}.
 Optional keys: "recall":<skill id or null>, "use":<loaded skill id or null>,
 "learn":<skill mutation or null>. To consult a skill, return recall with action

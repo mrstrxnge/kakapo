@@ -99,7 +99,10 @@ Koordinatenlisten, Physik, Journalschreiber, Dateisystem, Shell oder Zugangsdate
   Bildinterpretationen werden getrennt vorgelegt, auch wenn keine Aktion
   gewählt wurde. Sie können niemals als bestätigte körperliche Evidenz
   für Skill-Erstellung oder -Revision dienen. Keine absolute Weltpose im
-  Modellkontext. Die gesamte lange Geschichte bleibt im Core-Journal.
+  Modellkontext. Wenn bestätigte Anfangs-/Endposen vorhanden sind, werden
+  nur körperrelative Nettoänderungen und gemessene relative Kopfhaltung
+  weitergegeben (Propriozeption, keine Weltkoordinaten). Fehlende Messungen
+  bleiben fehlend. Die gesamte lange Geschichte bleibt im Core-Journal.
 - Die Modell-Entscheidung wird vor dem Senden separat protokolliert;
   erst ein exakt passender bestätigter Core-Effekt lässt sie zu einer
   Erfahrung werden. Der Lernspeicher ist kein zweiter Welt-Commit-Punkt.
