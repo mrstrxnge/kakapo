@@ -179,3 +179,30 @@ keine Freigabe und kein künstliches Ergebnis. Keine produktiven Profile.
   Dienst-SIGKILL/Restart mit neuem Fortschritt 2,66 s. 4/4 exakte Player-SIGKILLs
   erneut PASS. Der unabhängige C#/.NET-10-Mac-TCP-Kill-Probe läuft jetzt ebenfalls
   durch (native flock statt nicht unterstütztem FileStream.Lock).
+
+## Vollständiger 20-Minuten-Langlauf – Release b14b64f, Mac, 29.12.2026
+Build: b14b64fd6c8acce6537f10cac854beaa9d5909e8, Tree
+ dc7188279490ee255b34a843e2fabe9c119a6236, Stamp dirty=false, 75.644.147 Bytes.
+`python3 -B tools/player_probe.py --seconds 1200 --reconnect` **PASS**, Exit 0,
+Apple M4 Pro / Metal, 1200,4 s realer Lauf (keine Zeitraffung).
+
+| Messgröße | Ergebnis |
+|---|---|
+| Weltrecords beim Prüfende | 26.578 |
+| Life-Journal | 26.576, vollständiger kanonisch identischer Präfix; max. beobachteter Rückstand 2 Records |
+| Motorzyklen | 1.568 Accept, 1.567 Result (laufender Op zum Messzeitpunkt) |
+| Fortschritt | 11.492 Progress, 11.951 Tick |
+| PNG-Witness | mindestens 1.400 echte 448×336 PNGs, 32.174.489 Rohbytes verifiziert |
+| Player RSS (Stichproben) | 156.544–202.528 KiB (~153–198 MiB) |
+| Dienst RSS (Stichproben) | 25.616–42.336 KiB (~25–42 MiB) |
+| Welt-/Life-Journal nach Beenden | 7.702.776 / 7.753.078 Bytes; 26.581 / 26.579 Records; Präfix identisch |
+| Dienst-SIGKILL nach 600 s | Seq 13.398; neuer verifizierter Fortschritt nach 6,24 s inklusive 2 s künstlicher Wartezeit |
+
+Keine im Probe beobachtete Journaldivergenz, kein Prozessausfall außerhalb des
+absichtlichen SIGKILLs. Lokale Dateigrößen sind logische Journal-I/O, keine
+Messung des gesamten physischen SSD-Schreibvolumens. CPU/Modelleistung nicht
+bewertet. Lin/OS-X-Flock- und Recovery-Tests wie oben. **Noch prüfen:**
+Langlauf legt ein weiteres Body-Adapter-Problem offen: Körperwinkel sind
+akkumulativ (letztes Resultat 70.470°); bei längeren Serien muss Winkelzustand
+periodisch normalisiert werden, ohne relative Drehungen zu ändern. Keine
+unbegrenzte Dauerbetriebs-Freigabe behauptet. Linux statx-Retest ausstehend.
