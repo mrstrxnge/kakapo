@@ -112,6 +112,7 @@ namespace Alpha.EditorTools
                     locationPathName = targetPath,
                     target = BuildTarget.StandaloneOSX,
                     options = auditBuild ? BuildOptions.Development : BuildOptions.None,
+                    extraScriptingDefines = auditBuild ? new[] { "KAKAPO_AUDIT_PROBE" } : Array.Empty<string>(),
                 };
                 BuildReport report = BuildPipeline.BuildPlayer(options);
                 BuildSummary summary = report.summary;

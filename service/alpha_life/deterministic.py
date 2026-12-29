@@ -31,6 +31,7 @@ from .journal import LifeJournal, JournalError
 from .strict_json import parse_json, ContractError
 from .image_wire import ImageWire
 
+WIRE_VERSION = 1
 MAX_LINE = 65536
 CTL = "ctl"
 
@@ -260,11 +261,12 @@ class DeterministicService:
                     self.errors += 1
                     continue
                 if not authed:
-                    if (set(obj) == {CTL, "token"} and obj.get(CTL) == "auth"
+                    if (set(obj) == {CTL, "token", "wire_version"} and obj.get(CTL) == "auth"
+                            and type(obj.get("wire_version")) is int and obj["wire_version"] == WIRE_VERSION
                             and isinstance(obj.get("token"), str)
                             and (not self.token_required or secrets.compare_digest(obj["token"].encode(), self.token.encode()))):
                         authed = True
-                        conn.sendall(_encode({"ctl": "hello", "offer": self.make_offer()}))
+                        conn.sendall(_encode({"ctl": "hello", "offer": self.make_offer(), "wire_version": WIRE_VERSION}))
                     else:
                         self.errors += 1
                         conn.sendall(_encode({"ctl": "error", "error": "auth failed"}))
@@ -324,7 +326,7 @@ class DeterministicService:
         srv.listen(4)
         srv.settimeout(0.25)
         port = srv.getsockname()[1]
-        info = {"port": port, "token": self.token, "pid": os.getpid(), "profile_key": self.journal.profile_key,
+        info = {"port": port, "wire_version": WIRE_VERSION, "token": self.token, "pid": os.getpid(), "profile_key": self.journal.profile_key,
                 "proposal_mode": "service" if self.script else "synthetic"}
         tmp = rundir / ("service.json." + secrets.token_hex(8) + ".tmp")
         fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)

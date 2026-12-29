@@ -4,11 +4,14 @@ Nur authentisierter Loopback. Keine externe Netzwerkfreigabe. Metadaten: strikt
 validierte UTF-8-JSON-Zeilen, maximal 64 KiB inklusive Newline. Ein übergroßer
 Frame oder Queue-Überlauf beendet die Verbindung; kein Teilstück wird als
 separate Nachricht interpretiert. Ein neuer Socket erhält eine neue Queue.
-Token und Port in service.json (Dateimodus 0600 beim Erzeugen).
+Token, Port und `wire_version:1` in service.json (Dateimodus 0600 beim
+Erzeugen). Wire-Version ist unabhängig von WorldMessage.v und Snapshot-Schema;
+inkompatible alte Prozesse werden nicht still verbunden.
  
 ## Session/Abgleich
  
-1. C# sendet auth (Token); Python sendet hello mit Profil-/Welt-/Revisions-/
+1. C# sendet auth (Token und `wire_version:1`); Python antwortet nur bei
+   passender Wire-Version mit hello (`wire_version:1`) und Profil-/Welt-/Revisions-/
    Linienbindung, durablem seq, sim_ms, offenem op.
 2. C# prüft Offer, reserviert eine neue Sitzung und sendet begin mit session
    und generation. Erst jetzt sind historisch eingebettete Replays zulässig.

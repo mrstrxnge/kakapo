@@ -49,9 +49,9 @@ static class Program
     static void Handshake(LoopbackChannel channel, WorldGate gate, int port, string token)
     {
         Check(channel.Connect("127.0.0.1", port, 500), channel.LastError);
-        Send(channel, "{\"ctl\":\"auth\",\"token\":" + JsonOut.Str(token) + "}");
+        Send(channel, "{\"ctl\":\"auth\",\"token\":" + JsonOut.Str(token) + ",\"wire_version\":" + LoopbackChannel.WireVersion + "}");
         using var hello = JsonDocument.Parse(WaitLine(channel));
-        Check(hello.RootElement.GetProperty("ctl").GetString() == "hello", "no hello");
+        Check(hello.RootElement.GetProperty("ctl").GetString() == "hello" && hello.RootElement.GetProperty("wire_version").GetInt32() == LoopbackChannel.WireVersion, "no compatible hello");
         var offer = hello.RootElement.GetProperty("offer");
         var op = offer.GetProperty("open_op");
         Check(gate.Connect(new HandshakeOffer {

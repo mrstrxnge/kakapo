@@ -290,7 +290,7 @@ namespace Alpha.Runtime
             _syncSent = false;
             _handshakeDeadline = Time.unscaledTime + 15f;
             LastStatus = "verbinde …";
-            SendCtl("auth", "\"token\":" + JsonOut.Str(token));
+            SendCtl("auth", "\"token\":" + JsonOut.Str(token) + ",\"wire_version\":" + JsonOut.Int(LoopbackChannel.WireVersion));
         }
 
         private bool Bind(string profileKey, out string error)
@@ -381,6 +381,7 @@ namespace Alpha.Runtime
                 var o = root as JsonObject;
                 if (o == null) { error = "not an object"; return false; }
                 JsonValue v;
+                if (IntOf(o, "wire_version", -1) != LoopbackChannel.WireVersion) { error = "incompatible wire version"; return false; }
                 if (!o.TryGet("port", out v) || !(v is JsonNumber)) { error = "port missing"; return false; }
                 long portValue = IntOf(o, "port", -1);
                 if (portValue < 1 || portValue > 65535) { error = "invalid port"; return false; }
@@ -519,7 +520,8 @@ namespace Alpha.Runtime
             {
                 JsonValue ov;
                 var offerObj = frame.TryGet("offer", out ov) ? ov as JsonObject : null;
-                if (offerObj == null) { BadInboundFrames++; return; }
+                if (!HasKeys(frame, "ctl", "offer", "wire_version") || IntOf(frame, "wire_version", -1) != LoopbackChannel.WireVersion || offerObj == null)
+                { Block("Inkompatibler oder unvollständiger Handshake"); return; }
                 HandleHello(offerObj);
             }
             else if (ctl == "synced")
@@ -544,6 +546,11 @@ namespace Alpha.Runtime
                 ProtocolErrors++;
                 return;
             }
+            JsonValue paused;
+            if (!HasKeys(offerObj, "version", "world", "revision", "line", "profile_key", "processed_seq", "sim_ms", "open_op", "paused") ||
+                IntOf(offerObj, "version", -1) != MessageParser.Version || !ValidNullableId(offerObj, "open_op") ||
+                !offerObj.TryGet("paused", out paused) || !(paused is JsonBool))
+            { Block("Ungültiges Handshake-Angebot"); return; }
             var offer = new HandshakeOffer
             {
                 Version = (int)IntOf(offerObj, "version", 0),
@@ -585,7 +592,8 @@ namespace Alpha.Runtime
         private void HandleSynced(JsonObject message)
         {
             if (State != LinkState.Handshaking || !_syncSent || _gate == null ||
-                StrOf(message, "session") != _gate.Session || IntOf(message, "generation", -1) != _gate.Generation ||
+                !HasKeys(message, "ctl", "session", "generation", "processed_seq", "sim_ms", "open_op") ||
+                !ValidNullableId(message, "open_op") || StrOf(message, "session") != _gate.Session || IntOf(message, "generation", -1) != _gate.Generation ||
                 IntOf(message, "processed_seq", -2) != _gate.LastSeq || IntOf(message, "sim_ms", -1) != _gate.LastSimMs ||
                 NullableStrOf(message, "open_op") != _gate.UnfinishedOp)
             {
@@ -883,7 +891,7 @@ namespace Alpha.Runtime
 
         // Fault injection is ONLY compiled into development Players. Explicit opt-in with
         // a dedicated test run directory is required. Real motor and journal code is unchanged.
-#if DEVELOPMENT_BUILD
+#if KAKAPO_AUDIT_PROBE
         private bool _auditEnabled;
         private string _auditPoint;
         private void WriteAudit(string name, string point)
@@ -898,20 +906,20 @@ namespace Alpha.Runtime
             { fs.Write(data, 0, data.Length); fs.Flush(true); }
         }
 #endif
-        [System.Diagnostics.Conditional("DEVELOPMENT_BUILD")]
+        [System.Diagnostics.Conditional("KAKAPO_AUDIT_PROBE")]
         private void ConfigureAudit()
         {
-#if DEVELOPMENT_BUILD
+#if KAKAPO_AUDIT_PROBE
             var args = Environment.GetCommandLineArgs();
-            _auditEnabled = Active && IsolatedTestMode && !string.IsNullOrEmpty(RunDirFromArgs()) && Array.IndexOf(args, "-kakapoAudit") >= 0;
+            _auditEnabled = Debug.isDebugBuild && Active && IsolatedTestMode && !string.IsNullOrEmpty(RunDirFromArgs()) && Array.IndexOf(args, "-kakapoAudit") >= 0;
             int i = Array.IndexOf(args, "-kakapoAuditPoint");
             if (_auditEnabled && i >= 0 && i+1 < args.Length) _auditPoint = args[i+1];
 #endif
         }
-        [System.Diagnostics.Conditional("DEVELOPMENT_BUILD")]
+        [System.Diagnostics.Conditional("KAKAPO_AUDIT_PROBE")]
         private void AuditBoundary(string point)
         {
-#if DEVELOPMENT_BUILD
+#if KAKAPO_AUDIT_PROBE
             if (!_auditEnabled || _auditPoint != point) return;
             WriteAudit("audit-boundary.json", point);
             // External harness sends SIGKILL while the main thread is frozen at the exact boundary.
@@ -920,17 +928,17 @@ namespace Alpha.Runtime
             Environment.Exit(86);
 #endif
         }
-        [System.Diagnostics.Conditional("DEVELOPMENT_BUILD")]
+        [System.Diagnostics.Conditional("KAKAPO_AUDIT_PROBE")]
         private void AuditState(string state)
         {
-#if DEVELOPMENT_BUILD
+#if KAKAPO_AUDIT_PROBE
             if (_auditEnabled && !File.Exists(Path.Combine(RunDirectory, "audit-state.json"))) WriteAudit("audit-state.json", state);
 #endif
         }
-        [System.Diagnostics.Conditional("DEVELOPMENT_BUILD")]
+        [System.Diagnostics.Conditional("KAKAPO_AUDIT_PROBE")]
         private void PollAuditResume()
         {
-#if DEVELOPMENT_BUILD
+#if KAKAPO_AUDIT_PROBE
             if (!_auditEnabled || !_needsExplicitResume || !File.Exists(Path.Combine(RunDirectory, "audit-resume"))) return;
             File.Delete(Path.Combine(RunDirectory, "audit-resume"));
             RequestResume();
@@ -944,6 +952,19 @@ namespace Alpha.Runtime
             JsonValue v;
             if (o.TryGet(key, out v) && v is JsonString) return ((JsonString)v).Value;
             return null;
+        }
+
+        private static bool HasKeys(JsonObject o, params string[] keys)
+        {
+            if (o.Count != keys.Length) return false;
+            foreach (string key in keys) if (!o.ContainsKey(key)) return false;
+            return true;
+        }
+
+        private static bool ValidNullableId(JsonObject o, string key)
+        {
+            JsonValue v;
+            return o.TryGet(key, out v) && (v is JsonNull || (v is JsonString && MessageParser.IsValidId(((JsonString)v).Value)));
         }
 
         private static string NullableStrOf(JsonObject o, string key)

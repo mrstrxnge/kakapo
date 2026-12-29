@@ -217,7 +217,7 @@ class DeterministicServiceTests(unittest.TestCase):
         def receive():
             return json.loads(stream.readline())
         try:
-            send({"ctl":"auth","token":svc.token})
+            send({"ctl":"auth","token":svc.token,"wire_version":1})
             self.assertEqual(receive()["ctl"],"hello")
             send({"ctl":"begin","session":"s1","generation":1})
             send(_replay(_tick(0,0,0)))
@@ -233,6 +233,22 @@ class DeterministicServiceTests(unittest.TestCase):
             stream.close()
             client.close()
             thread.join(3)
+
+    def test_wire_version_must_match_before_handshake(self):
+        svc=self.service
+        for version in (None, 0, 2, True, "1"):
+            with self.subTest(version=version):
+                peer,client=socket.socketpair();client.settimeout(3)
+                thread=threading.Thread(target=svc.serve_connection,args=(peer,),daemon=True);thread.start()
+                try:
+                    auth={"ctl":"auth","token":svc.token}
+                    if version is not None:auth["wire_version"]=version
+                    client.sendall((json.dumps(auth)+"\n").encode())
+                    stream=client.makefile("rb")
+                    self.assertEqual(json.loads(stream.readline())["ctl"],"error")
+                    self.assertEqual(stream.readline(),b"");stream.close()
+                finally:client.close();thread.join(3)
+        self.assertEqual(svc.journal.last_seq,-1)
 
     def test_socket_oversized_line_discards_whole_connection(self):
         svc = self.service

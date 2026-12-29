@@ -17,6 +17,7 @@ namespace Alpha.Runtime
     /// </summary>
     public sealed class LoopbackChannel : IDisposable
     {
+        public const int WireVersion = 1; // independent of durable WorldMessage schema
         public const int MaxFrameBytes = 65536;
         public const int MaxQueuedFrames = 128;
         private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);

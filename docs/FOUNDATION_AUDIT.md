@@ -140,3 +140,16 @@ keine Freigabe und kein künstliches Ergebnis. Keine produktiven Profile.
   sie, die eigentlichen Mac-Player-/Editor-Tests sind grün. Linux .NET 8
   hatte vorher den echten TCP-Kill-Test bestanden; diese neue Wire-Version
   ist in echter Unity bereits geprüft, .NET-8-Standalone-Retest noch offen.
+
+## Stabile Anschlussgrenze / explizite Wire-Version
+- Neue inkompatible Transport-Clients werden bereits vor Handshake abgewehrt
+  (`wire_version:1`, separat von WorldMessage.v=1 und snapshot.schema=1).
+  Hello und synced strikt auf Feldmenge und nullable Op-ID prüfen, keine
+  Übernahme eines falsch typisierten oder unvollständigen Abgleichs.
+- `docs/CORE_BOUNDARIES.md` legt Eigentum, Invarianten, Schnittstellen und
+  Erweiterungsregeln einschließlich Modell, Weltobjekten und Skills fest.
+- 95/95 Python einschließlich fünf inkompatiblen Wire-Version-Auth-Fällen,
+  65/65 EditMode, 23/23 echte Metal-PlayMode. Vier exakte Player-SIGKILL-Fälle
+  nach PNG-/Wire-Änderung erneut 4/4 PASS. Development-Player kompiliert
+  Prüfcode ausschließlich mit explizitem `KAKAPO_AUDIT_PROBE` Build-Define;
+  kein versehentliches Aktivieren für normale Player.
