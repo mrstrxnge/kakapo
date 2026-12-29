@@ -110,7 +110,9 @@ class LearningPolicy:
                     self.loaded = None
                 else:
                     full = self.store.full(self.loaded[0])
+            perceptions = self.store.recent_perceptions()
             context = json.dumps({"confirmed_own_experiences":self.index.context(),
+                                  "recent_unverified_visual_interpretations":perceptions,
                                   "skill_index":index, "loaded_skill":full},
                                  ensure_ascii=False, separators=(",",":"))
             if len(context.encode("utf-8")) > MAX_CONTEXT:
@@ -119,6 +121,7 @@ class LearningPolicy:
                 while context_items and len(context.encode("utf-8")) > MAX_CONTEXT:
                     context_items.pop(0)
                     context = json.dumps({"confirmed_own_experiences":context_items,
+                                          "recent_unverified_visual_interpretations":perceptions,
                                           "skill_index":index, "loaded_skill":full},
                                          ensure_ascii=False,separators=(",",":"))
                 visible_ids = {item["id"] for item in context_items}

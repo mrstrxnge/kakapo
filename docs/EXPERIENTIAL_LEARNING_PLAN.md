@@ -95,7 +95,10 @@ Koordinatenlisten, Physik, Journalschreiber, Dateisystem, Shell oder Zugangsdate
   eigenen Bildes, keine bestätigte Weltwahrheit. Gespeichert werden Bildhash
   und Bindung, kein Bildarchiv im Alpha. Ausgewählte aktuelle Erfahrungen
   enthalten eigene Aktion, Resultatstatus, Kontakt/Last, Zeit und ggf. den
-  zugehörigen hypothetischen Wahrnehmungstext. Keine absolute Weltpose im
+  zugehörigen hypothetischen Wahrnehmungstext. Drei jüngste eigene
+  Bildinterpretationen werden getrennt vorgelegt, auch wenn keine Aktion
+  gewählt wurde. Sie können niemals als bestätigte körperliche Evidenz
+  für Skill-Erstellung oder -Revision dienen. Keine absolute Weltpose im
   Modellkontext. Die gesamte lange Geschichte bleibt im Core-Journal.
 - Die Modell-Entscheidung wird vor dem Senden separat protokolliert;
   erst ein exakt passender bestätigter Core-Effekt lässt sie zu einer

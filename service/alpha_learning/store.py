@@ -141,6 +141,15 @@ class LearningStore:
             self.db.close()
             self.db = None
 
+    def recent_perceptions(self, limit=3):
+        """Interpretations of authenticated own images, never physical evidence."""
+        if type(limit) is not int or not 1 <= limit <= 5:
+            raise LearningError("invalid bounded perception history")
+        rows = self.db.execute(
+            "SELECT sim_ms,seen FROM decisions ORDER BY rowid DESC LIMIT ?",(limit,)).fetchall()
+        return [{"sim_ms":sim,"seen_hypothesis":text_field(seen,360,"perception history")}
+                for sim,seen in reversed(rows)]
+
     def own_decision(self, accept):
         row = self.db.execute(
             "SELECT base_seq,pose_seq,seen,action,used_skill FROM decisions "

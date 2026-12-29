@@ -167,6 +167,13 @@ class LearningTests(unittest.TestCase):
         self.assertEqual(self.context()["confirmed_own_experiences"],[])
         self.assertEqual(self.s.learning_store.index(),[])
 
+    def test_silent_own_perception_is_remembered_but_not_physical_evidence(self):
+        self.observe({"seen":"An untested visual impression","action":None})
+        self.observe(response())
+        self.assertEqual(self.context()["recent_unverified_visual_interpretations"][-1]["seen_hypothesis"],
+                         "An untested visual impression")
+        self.assertEqual(self.context()["confirmed_own_experiences"],[])
+
     def test_missing_duplicate_and_future_evidence_rejected(self):
         a=self.experience()
         before=self.s.learning_store.db.execute("SELECT COUNT(*) FROM decisions").fetchone()[0]

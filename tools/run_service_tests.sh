@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Runs the Python life service tests; fails on error or when fewer than the required number of
-# tests ran (EXPECT_MIN_SERVICE, default 110).
+# tests ran (EXPECT_MIN_SERVICE, default 111).
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-MIN="${EXPECT_MIN_SERVICE:-110}"
+MIN="${EXPECT_MIN_SERVICE:-111}"
 cd "$ROOT/service" || exit 1
 OUT="$(python3 -m unittest discover -s tests 2>&1)"
 CODE=$?
