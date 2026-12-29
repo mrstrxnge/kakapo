@@ -41,11 +41,13 @@ def main():
     ap.add_argument('--script', default='gehen:0.4,drehen:90')
     ap.add_argument('--reconnect-script', default=None, help='optional policy script after service restart')
     ap.add_argument('--repeat-from', type=int, default=None, help='test only: setup prefix once, repeat this script tail')
+    ap.add_argument('--think-ms', type=int, default=0, help='delay synthetic decisions to a bounded stress rate')
     ap.add_argument('--min-interaction-cycles', type=int, default=0, help='r2 only: verify at least N pickup and placement results')
     ap.add_argument('--seconds', type=int, default=15)
     ap.add_argument('--reconnect', action='store_true')
     args = ap.parse_args()
     if args.seconds < 8: ap.error('minimum 8 seconds')
+    if not 0 <= args.think_ms <= 1000: ap.error('think-ms must be 0..1000')
     if args.min_interaction_cycles < 0 or (args.min_interaction_cycles and args.revision != 'r2'): ap.error('interaction cycles require r2')
     if not args.player.is_file(): ap.error('player executable missing')
     work = pathlib.Path(tempfile.mkdtemp(prefix='kakapo-player-probe-'))
@@ -60,7 +62,7 @@ def main():
         (run/'service.json').unlink(missing_ok=True)
         p = start([sys.executable, '-B', ROOT/'service/run_deterministic_service.py', '--rundir', run,
                    '--profile-root', profile, '--world', 'alpha01', '--revision', args.revision, '--line', 'b1',
-                   '--script', script, *(['--repeat-from', repeat_from] if repeat_from is not None else [])], name)
+                   '--script', script, '--think-ms', args.think_ms, *(['--repeat-from', repeat_from] if repeat_from is not None else [])], name)
         wait_for(lambda: (run/'service.json').is_file(), 10, 'service ready')
         return p
     def check():
