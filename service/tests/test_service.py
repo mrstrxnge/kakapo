@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from alpha_life.deterministic import DeterministicService, parse_script  # noqa: E402
 from alpha_life.journal import JournalError  # noqa: E402
+from run_deterministic_service import TailTestService  # noqa: E402
 
 
 def _tick(seq, sim, frm):
@@ -43,6 +44,18 @@ def send_image(svc, observe, png=None):
     svc.image_wire.begin(meta,svc.journal.last_seq)
     for i in range(0,len(png),3072):
         svc.image_wire.chunk({"ctl":"image_chunk",**binding,"offset":i,"data":base64.b64encode(png[i:i+3072]).decode()})
+
+
+class TailScriptTests(unittest.TestCase):
+    def test_setup_prefix_never_repeats(self):
+        with tempfile.TemporaryDirectory() as work:
+            s=TailTestService(Path(work)/"profile","alpha01","r1","b1",
+                              parse_script("gehen:0.4,drehen:90,interagieren"),repeat_from=2)
+            try:
+                obs={"session":"s1","generation":1,"frame":"f1","pose_seq":1,"op":"o1","seq":0}
+                actions=[s._propose_for(obs,b"")[0]["action"]["kind"] for _ in range(8)]
+                self.assertEqual(actions,["gehen","drehen"]+["interagieren"]*6)
+            finally:s.journal.close()
 
 
 class DeterministicServiceTests(unittest.TestCase):
