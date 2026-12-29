@@ -1,10 +1,12 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
 using Alpha.Runtime;
+using Alpha.Contract;
 
 namespace Alpha.Tests.PlayMode
 {
@@ -605,33 +607,104 @@ namespace Alpha.Tests.PlayMode
             StringAssert.Contains("GESTOPPT", hud.StatusLine());
             StringAssert.Contains("Build", hud.HelpLine());
             StringAssert.Contains("TESTTREIBER", hud.DriverLine());
+            StringAssert.Contains("LINK", hud.LinkLine());
         }
 
         [UnityTest]
-        public IEnumerator TestDriver_MovesAgentOnlyWhileRunning()
+        public IEnumerator TestDriver_NeverMovesTheBodyDirectly_OnlyProposesThroughTheLink()
         {
             Assert.IsNotNull(_refs.Driver, "test driver missing");
+            Assert.IsNotNull(_refs.Link, "world link missing");
             Vector3 start = _refs.Rig.LastPose.Feet;
             _refs.Driver.SetEnabled(true);
             _refs.World.StartSimulation();
-            int guard = 0;
-            while (Vector3.Distance(start, _refs.Rig.LastPose.Feet) < 0.2f && guard < 400)
-            {
-                guard++;
-                yield return new WaitForFixedUpdate();
-            }
-            Assert.Less(guard, 400, "test driver did not move the agent within 8 s sim time");
-            Assert.IsNotEmpty(_refs.Driver.CurrentLabel);
-            StringAssert.Contains("AN", _refs.Hud.DriverLine());
-
-            _refs.World.Pause();
-            long simAtPause = _refs.World.Clock.SimMs;
-            Vector3 feetAtPause = _refs.Rig.LastPose.Feet;
-            yield return WaitFixed(10);
-            Assert.AreEqual(simAtPause, _refs.World.Clock.SimMs, "paused world advanced");
-            Assert.AreEqual(feetAtPause.x, _refs.Rig.LastPose.Feet.x, 1e-5f, "agent moved while paused");
-            Assert.AreEqual(feetAtPause.z, _refs.Rig.LastPose.Feet.z, 1e-5f, "agent moved while paused");
+            yield return WaitFixed(60);
+            Assert.AreEqual(start.x, _refs.Rig.LastPose.Feet.x, 1e-5f, "the test driver moved the agent without the link/gate");
+            Assert.AreEqual(start.z, _refs.Rig.LastPose.Feet.z, 1e-5f, "the test driver moved the agent without the link/gate");
+            Assert.AreEqual(0, _refs.Driver.Injected, "nothing may be injected without an open window from the link");
+            Assert.Greater(_refs.World.Clock.SimMs, 0);
             _refs.Driver.SetEnabled(false);
+        }
+
+        [UnityTest]
+        public IEnumerator WorldLink_E2E_WithRealPythonService_FullCycle()
+        {
+            string repo = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+            string script = Path.Combine(repo, "service", "run_deterministic_service.py");
+            Assert.IsTrue(File.Exists(script), "service script missing: " + script);
+            string work = Path.Combine(Path.GetTempPath(), "kakapo_e2e_" + Guid.NewGuid().ToString("N"));
+            string runDir = Path.Combine(work, "run");
+            string profile = Path.Combine(work, "profile");
+            Directory.CreateDirectory(runDir);
+            var psi = new System.Diagnostics.ProcessStartInfo("python3",
+                "\"" + script + "\" --rundir \"" + runDir + "\" --profile-root \"" + profile + "\" --world alpha01 --revision r1 --line b1 --script \"gehen:0.4\" --duration 45")
+            { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+            System.Diagnostics.Process proc = null;
+            try
+            {
+                proc = System.Diagnostics.Process.Start(psi);
+                string info = Path.Combine(runDir, "service.json");
+                float t = 0f;
+                while (!File.Exists(info) && t < 15f) { t += Time.unscaledDeltaTime; yield return null; }
+                Assert.IsTrue(File.Exists(info), "service.json never appeared (python service did not start)");
+
+                UnityEngine.Object.DestroyImmediate(_refs.Root);
+                _refs = SmallRoom.Build();
+                _refs.World.CheckpointPath = _checkpointPath;
+                WorldLink link = _refs.Link;
+                link.RunDirectory = runDir;
+                link.Active = true;
+
+                float wait = 0f;
+                while (link.State != WorldLink.LinkState.Ready && wait < 15f) { wait += Time.unscaledDeltaTime; yield return null; }
+                Assert.AreEqual(WorldLink.LinkState.Ready, link.State, "link did not become Ready: " + link.LastError + " / " + link.LastStatus);
+
+                wait = 0f;
+                while ((link.AckedOps < 1 || link.CompletedOps < 1) && wait < 20f) { wait += Time.unscaledDeltaTime; yield return null; }
+                Assert.GreaterOrEqual(link.WindowsOpened, 1, "no observe window opened");
+                Assert.GreaterOrEqual(link.AcceptedOps, 1, "no op accepted (bad frames " + link.BadInboundFrames + ", errors " + link.ProtocolErrors + ", service proposals " + link.ServiceProposals + ")");
+                Assert.GreaterOrEqual(link.CompletedOps, 1, "op never completed: " + link.LastError);
+                Assert.GreaterOrEqual(link.AckedOps, 1, "result never acknowledged (protoErr=" + link.ProtocolErrors + ", badIn=" + link.BadInboundFrames + ", lastError=" + link.LastError + ", gateState=" + (link.Gate != null ? link.Gate.State.ToString() : "null") + ", pending=" + (link.Gate != null && link.Gate.HasPendingResult) + ")");
+                Assert.GreaterOrEqual(link.ServiceProposals, 1, "proposal did not come from the python service");
+                Assert.Greater(Vector3.Distance(SmallRoom.SpawnFeet, _refs.Rig.LastPose.Feet), 0.3f, "agent did not move through the link");
+
+                List<WorldMessage> worldRecords = link.Journal.SnapshotRecords();
+                bool sawTick0 = false, sawAccept = false, sawProgress = false, sawResultPose = false, sawResult = false;
+                foreach (var r in worldRecords)
+                {
+                    if (r.Kind == MessageKind.Tick && r.Seq == 0 && r.SimMs == 0) sawTick0 = true;
+                    if (r.Kind == MessageKind.Accept) sawAccept = true;
+                    if (r.Kind == MessageKind.Progress) sawProgress = true;
+                    if (r.Kind == MessageKind.Result && r.Pose != null) sawResultPose = true;
+                    if (r.Kind == MessageKind.Result) sawResult = true;
+                }
+                Assert.IsTrue(sawTick0, "world journal has no start tick");
+                Assert.IsTrue(sawAccept, "world journal has no accept record");
+                Assert.IsTrue(sawResult, "world journal has no result");
+                Assert.IsTrue(sawResultPose || link.CompletedOps < 1, "result carries no pose");
+
+                string pj = Path.Combine(profile, "journal.jsonl");
+                Assert.IsTrue(File.Exists(pj), "python journal missing");
+                string[] plines = File.ReadAllLines(pj);
+                Assert.GreaterOrEqual(plines.Length, 3, "python journal too short");
+                Assert.LessOrEqual(plines.Length, worldRecords.Count, "python applied more records than the world persisted");
+                // the python journal must equal the world journal prefix record by record
+                for (int i = 0; i < plines.Length; i++)
+                {
+                    WorldMessage pm;
+                    ContractError perr;
+                    Assert.IsTrue(MessageParser.TryParse(plines[i], out pm, out perr), "python journal line " + i + ": " + perr);
+                    Assert.AreEqual(worldRecords[i].Seq, pm.Seq, "seq mismatch at " + i);
+                    Assert.AreEqual(worldRecords[i].Kind, pm.Kind, "kind mismatch at " + i);
+                }
+                _refs.World.Pause();
+            }
+            finally
+            {
+                try { if (proc != null && !proc.HasExited) proc.Kill(); } catch (Exception) { }
+                try { if (proc != null) proc.Dispose(); } catch (Exception) { }
+                try { if (Directory.Exists(work)) Directory.Delete(work, true); } catch (Exception) { }
+            }
         }
 
         [UnityTest]

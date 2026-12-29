@@ -13,6 +13,7 @@ namespace Alpha.Runtime
         public WorldController World;
         public ObserverCameraController Observer;
         public TestDriver Driver;
+        public WorldLink Link;
         public bool Visible = true;
 
         public string StatusLine()
@@ -43,6 +44,27 @@ namespace Alpha.Runtime
             return "TESTTREIBER (T): AN · " + what;
         }
 
+        public string LinkLine()
+        {
+            if (Link == null || !Link.Active) return "LINK: aus";
+            switch (Link.State)
+            {
+                case WorldLink.LinkState.Ready:
+                    return "LINK: verbunden · seq " + (Link.Gate != null ? Link.Gate.LastSeq : -1) +
+                           " · ops " + Link.AcceptedOps + "/" + Link.CompletedOps + "/" + Link.AckedOps +
+                           " · Vorschläge Dienst " + Link.ServiceProposals + " / T " + Link.SyntheticProposals +
+                           " · zuletzt: " + Link.LastProposalSource;
+                case WorldLink.LinkState.Blocked:
+                    return "LINK: GESPERRT – " + Link.LastError;
+                case WorldLink.LinkState.LinkLost:
+                    return "LINK: Verbindung weg – Simulation steht";
+                case WorldLink.LinkState.Handshaking:
+                    return "LINK: verbinde …";
+                default:
+                    return "LINK: kein Dienst (" + Link.LastStatus + ")";
+            }
+        }
+
         private void Update()
         {
             var kb = Keyboard.current;
@@ -60,6 +82,8 @@ namespace Alpha.Runtime
             GUI.Label(new Rect(16f, 36f, 1600f, 20f), HelpLine(), style);
             style.normal.textColor = Driver != null && Driver.Enabled ? new Color(1f, 0.85f, 0.2f) : new Color(0.7f, 0.7f, 0.7f);
             GUI.Label(new Rect(16f, 56f, 1600f, 20f), DriverLine(), style);
+            style.normal.textColor = new Color(0.65f, 0.9f, 1f);
+            GUI.Label(new Rect(16f, 76f, 1600f, 20f), LinkLine(), style);
         }
     }
 }

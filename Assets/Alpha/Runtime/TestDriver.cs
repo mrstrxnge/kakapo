@@ -1,63 +1,50 @@
 using UnityEngine;
 using UnityEngine.InputSystem;
+using Alpha.Contract;
 
 namespace Alpha.Runtime
 {
     /// <summary>
-    /// Explicitly marked test driver (handoff chapter 14 step 2: "Mechanik zuerst — ein ausdrücklich
-    /// markierter Testtreiber liefert kontrollierte Vorschläge"). While the simulation runs it
-    /// executes a fixed script of ordinary BodyCommands (turn 90°, go 0.4 m, turn 180°, go 0.4 m,
-    /// turn 90° — one loop returns to the start pose) so the body mechanics are visibly testable
-    /// without any model. T toggles it. It never moves the rig itself and never touches the clock.
+    /// Explicitly marked synthetic proposal source (handoff chapter 14 step 2). It NEVER touches the
+    /// body motor or the outcome queue: it only hands clearly synthetic actions to WorldLink, which
+    /// passes them through the same gate path as proposals from the service/model adapter (durable
+    /// accept reservation -> motor -> measured pose -> durable result -> service -> ACK).
+    /// T toggles it; it is only allowed in the isolated test mode (own test profile), and T off,
+    /// pause, stop or a link loss leave no pending action behind (the link voids/unfinished handling).
     /// </summary>
     public sealed class TestDriver : MonoBehaviour
     {
-        public WorldController World;
-        public BodyController Body;
-
+        public WorldLink Link;
         public bool Enabled { get; private set; }
         public string CurrentLabel { get; private set; } = "";
+        public int Injected { get; private set; }
 
-        private static readonly BodyCommand[] Script =
+        private static readonly ActionSpec[] Script =
         {
-            BodyCommand.Turn(90f),
-            BodyCommand.Go(0.4f),
-            BodyCommand.Turn(180f),
-            BodyCommand.Go(0.4f),
-            BodyCommand.Turn(90f),
+            new ActionSpec { Kind = "drehen", Degrees = 90 },
+            new ActionSpec { Kind = "gehen", DistanceM = 0.4 },
+            new ActionSpec { Kind = "drehen", Degrees = 180 },
+            new ActionSpec { Kind = "gehen", DistanceM = 0.4 },
+            new ActionSpec { Kind = "drehen", Degrees = 90 },
         };
 
         private int _index;
-        private bool _running;
 
         private void Update()
         {
             var kb = Keyboard.current;
-            if (kb != null && kb.tKey.wasPressedThisFrame)
-            {
-                SetEnabled(!Enabled);
-            }
-            if (!Enabled || World == null || Body == null) return;
+            if (kb != null && kb.tKey.wasPressedThisFrame) SetEnabled(!Enabled);
+            if (!Enabled || Link == null) return;
+            if (!Link.AllowSynthetic || Link.State != WorldLink.LinkState.Ready) return;
+            if (Link.Gate == null || Link.Gate.State != GateState.AwaitingChoice) return;
 
-            if (!World.Running)
-            {
-                // Paused/stopped: the current BodyCommand stays as it is; nothing new starts.
-                return;
-            }
-
-            CommandOutcome outcome;
-            if (Body.TryTakeOutcome(out outcome))
-            {
-                _running = false;
-                _index = (_index + 1) % Script.Length;
-            }
-            if (_running || Body.HasActiveCommand) return;
+            ActionSpec action = Script[_index];
             string error;
-            BodyCommand command = Script[_index];
-            if (Body.TryStart(command, out error))
+            if (Link.InjectSyntheticAction(action, out error))
             {
-                _running = true;
-                CurrentLabel = Describe(command);
+                Injected++;
+                CurrentLabel = "SYNTHETISCH · " + Describe(action);
+                _index = (_index + 1) % Script.Length;
             }
         }
 
@@ -67,15 +54,15 @@ namespace Alpha.Runtime
             if (!enabled) CurrentLabel = "";
         }
 
-        private static string Describe(BodyCommand command)
+        private static string Describe(ActionSpec action)
         {
-            switch (command.Kind)
+            switch (action.Kind)
             {
-                case BodyCommandKind.Turn: return "drehen " + command.Degrees.ToString("0.#") + "°";
-                case BodyCommandKind.Go: return "gehen " + command.DistanceM.ToString("0.##") + " m";
-                case BodyCommandKind.Glance: return "schauen";
-                case BodyCommandKind.Interact: return "interagieren";
-                default: return command.Kind.ToString();
+                case "drehen": return "drehen " + action.Degrees.ToString("0.#") + "°";
+                case "gehen": return "gehen " + action.DistanceM.ToString("0.##") + " m";
+                case "schauen": return "schauen";
+                case "interagieren": return "interagieren";
+                default: return action.Kind;
             }
         }
     }

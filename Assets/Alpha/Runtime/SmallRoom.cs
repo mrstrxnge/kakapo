@@ -28,6 +28,7 @@ namespace Alpha.Runtime
             public Camera ObserverCamera;
             public ObserverHud Hud;
             public TestDriver Driver;
+            public WorldLink Link;
             public PathTrail Trail;
             public GameObject Floor;
             public GameObject WallBack;
@@ -237,11 +238,25 @@ namespace Alpha.Runtime
             hud.Observer = observer;
             refs.Hud = hud;
 
+            var link = root.AddComponent<WorldLink>();
+            link.World = world;
+            link.Body = body;
+            link.Eyes = sensor;
+            link.Rig = rig;
+            link.Revision = "r1";
+            string runDirArg = WorldLink.RunDirFromArgs();
+            if (!string.IsNullOrEmpty(runDirArg))
+            {
+                link.RunDirectory = runDirArg;
+                link.Active = true;
+            }
+            refs.Link = link;
+
             var driver = root.AddComponent<TestDriver>();
-            driver.World = world;
-            driver.Body = body;
+            driver.Link = link;
             refs.Driver = driver;
             hud.Driver = driver;
+            hud.Link = link;
 
             rig.BodyYawDeg = SpawnYawDeg;
             rig.HeadYawDeg = 0f;

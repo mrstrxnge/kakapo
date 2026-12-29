@@ -33,6 +33,8 @@ namespace Alpha.Runtime
         public string LastError { get; private set; }
         /// <summary>Bytes removed as an uncommitted torn tail during Open (0 if clean).</summary>
         public long TornBytesDiscarded { get; private set; }
+        /// <summary>Committed records read during Open (recovered prefix, in order).</summary>
+        public IReadOnlyList<WorldMessage> LoadedRecords { get; private set; } = new List<WorldMessage>();
 
         private FileStream _stream;
         private bool _locked;
@@ -102,6 +104,7 @@ namespace Alpha.Runtime
                 int validEnd = 0;
                 int start = 0;
                 int lineNo = 0;
+                var parsedRecords = new List<WorldMessage>();
                 for (int i = 0; i < read; i++)
                 {
                     if (bytes[i] != (byte)'\n') continue;
@@ -120,6 +123,7 @@ namespace Alpha.Runtime
                                     (cerr.Code != ErrorCode.None ? " (" + cerr.Code + ": " + cerr.Detail + ")" : " (not a world event)");
                             return false;
                         }
+                        parsedRecords.Add(msg);
                     }
                     start = i + 1;
                     validEnd = start;
@@ -133,7 +137,7 @@ namespace Alpha.Runtime
                     fs.Flush(true);
                 }
                 fs.Seek(0, SeekOrigin.End);
-                journal = new FileWorldJournal(path) { _stream = fs, _locked = true, TornBytesDiscarded = torn };
+                journal = new FileWorldJournal(path) { _stream = fs, _locked = true, TornBytesDiscarded = torn, LoadedRecords = parsedRecords };
                 return true;
             }
             catch (Exception ex)
@@ -151,7 +155,20 @@ namespace Alpha.Runtime
             error = null;
             if (!File.Exists(path)) return true;
             byte[] bytes;
-            try { bytes = File.ReadAllBytes(path); }
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    bytes = new byte[fs.Length];
+                    int got = 0;
+                    while (got < bytes.Length)
+                    {
+                        int n = fs.Read(bytes, got, bytes.Length - got);
+                        if (n <= 0) break;
+                        got += n;
+                    }
+                }
+            }
             catch (Exception ex) { error = "journal read failed: " + ex.Message; return false; }
             int lastNl = Array.LastIndexOf(bytes, (byte)'\n');
             if (lastNl < 0) return true; // nothing committed yet
@@ -172,6 +189,40 @@ namespace Alpha.Runtime
                 records.Add(msg);
             }
             return true;
+        }
+
+        /// <summary>Reads all committed (newline-terminated) records through this writer's own handle.</summary>
+        public List<WorldMessage> SnapshotRecords()
+        {
+            var list = new List<WorldMessage>();
+            if (_stream == null) return list;
+            try
+            {
+                long end = _stream.Length;
+                _stream.Seek(0, SeekOrigin.Begin);
+                byte[] bytes = new byte[end];
+                int got = 0;
+                while (got < end)
+                {
+                    int n = _stream.Read(bytes, got, (int)(end - got));
+                    if (n <= 0) break;
+                    got += n;
+                }
+                _stream.Seek(0, SeekOrigin.End);
+                int lastNl = Array.LastIndexOf(bytes, (byte)'\n');
+                if (lastNl < 0) return list;
+                string text = Encoding.UTF8.GetString(bytes, 0, lastNl);
+                string[] lines = text.Split('\n');
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    if (lines[i].Length == 0) continue;
+                    WorldMessage msg;
+                    ContractError err;
+                    if (MessageParser.TryParse(lines[i], out msg, out err)) list.Add(msg);
+                }
+            }
+            catch (Exception) { }
+            return list;
         }
 
         /// <summary>Test helper: raw file content (even while the writer is open).</summary>

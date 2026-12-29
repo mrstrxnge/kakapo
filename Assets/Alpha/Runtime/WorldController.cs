@@ -43,6 +43,9 @@ namespace Alpha.Runtime
 
         public int StepsExecuted { get; private set; }
 
+        /// <summary>Fired at the end of every fixed step, after the step's final pose measurement.</summary>
+        public event Action StepCompleted;
+
         private void Awake()
         {
             if (string.IsNullOrEmpty(CheckpointPath))
@@ -83,6 +86,7 @@ namespace Alpha.Runtime
             }
             if (Trail != null && Rig != null) Trail.Record(Rig.transform.position);
             StepsExecuted++;
+            StepCompleted?.Invoke();
         }
 
         public void StartSimulation()

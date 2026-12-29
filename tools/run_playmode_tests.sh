@@ -17,7 +17,7 @@ if [ ! -f "$RESULTS" ]; then
   tail -40 "$LOG"
   exit 1
 fi
-python3 "$ROOT/tools/check_test_results.py" "$RESULTS" --min-total "${EXPECT_MIN_PLAYMODE:-22}"
+python3 "$ROOT/tools/check_test_results.py" "$RESULTS" --min-total "${EXPECT_MIN_PLAYMODE:-23}"
 STATUS=$?
 echo "UNITY_EXIT=$CODE"
 exit "$STATUS"

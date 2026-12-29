@@ -72,7 +72,7 @@ tools/build_player.sh           # macOS-Player mit eingebettetem Build-Stamp
 cd service && python3 -m unittest discover -s tests -v   # Lebensdienst-Kern (48 Tests)
 ```
 
-Ergebnisse: EditMode **65/65**, PlayMode **22/22**, Service **78/78** (Pflicht-Minima 65/22/78 in den Skripten). Player: `out/player/Kakapo.app`
+Ergebnisse: EditMode **65/65**, PlayMode **23/23**, Service **83/83** (Pflicht-Minima 65/23/83 in den Skripten; PlayMode inkl. WorldLink-E2E mit echtem Python-Dienst). Player: `out/player/Kakapo.app`
 (Version 0.0.1, Stamp `f84d260`, dirty=false, 75 MB — nach den STOP-Fixes gebaut, gestartet, Log sauber; GUI-Abnahme ausstehend).
 
 ## Härtung nach unabhängiger Fundament-Abnahme (28.12.2026)
@@ -114,7 +114,7 @@ Ergebnisse: EditMode **65/65**, PlayMode **22/22**, Service **78/78** (Pflicht-M
 | 2 Restore-Invarianten (ein accept/Op, ein offener Op, progress/result nur mit Reservierung, kein 2. Resultat, atomar) | C# umgesetzt | `Restore_RejectsDuplicateResult_AndConcurrentAccepts`, `Restore_RejectsProgressOrResultWithoutReservation`, `SharedFlows_*` |
 | 3 Python Accept-Semantik + Result ohne Accept/zwei offene Ops verboten | Python umgesetzt (78/78) | `service/tests/test_journal.py`, `test_flows.py` |
 | 3b gemeinsame Ablauf-Fixtures | umgesetzt | `docs/contract/flows/` (7) in C# + Python |
-| 4 Testtreiber nur über WorldLink/Gate | offen | braucht WorldLink |
+| 4 Testtreiber nur über WorldLink/Gate | umgesetzt | `WorldLink` + `TestDriver` (nur Vorschlagsquelle), `WorldLink_E2E_WithRealPythonService_FullCycle`, `TestDriver_NeverMovesTheBodyDirectly_OnlyProposesThroughTheLink` |
 | 5 result.pose + atomar gesicherte Pose je Folge | teilweise (Vertrag + Journal; WorldLink-Mitschnitt offen) | `PoseFact`, `examples/result_with_pose.json`, `Gate_ResultCarriesPose_*` |
 | Prozess-Kills, 20-min-Lauf, Player-Neubau/-Abnahme, Abschlussbericht | offen | — |
 

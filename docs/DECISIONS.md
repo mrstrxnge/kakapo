@@ -170,6 +170,37 @@ Gemeinsame Bindung: `v=1`, `type`, `session`, `world`, `revision`, `line`, `gene
 - Offen: Profilidentität gegen Journal binden (P1-5), Commit-Punkt/Fehlerszenarien (P1-6),
   Transport/Handshake zum Gate, Verdichtung, Selbstbezeichnung (T22), Modelladapter.
 
+## WorldLink und deterministischer Testdienst (29.12.2026)
+
+- **Ein Ausführungspfad** (`Assets/Alpha/Runtime/WorldLink.cs`): Vorschlagsquelle (Testtreiber T oder
+  später Modelladapter/Dienst) → `WorldGate.ReceivePropose` (persistiert `accept` zuerst) → Körpermotor →
+  gemessene Pose → `CompleteOperation(..., PoseFact)` (durable) → `replay(result)` → Dienst-ACK →
+  `ReceiveAck`. Ticks (alle 5 Schritte) und Progress (alle 5 Schritte während der Fahrt) werden
+  ebenfalls erst durable geschrieben, dann gesendet. `WorldController.StepCompleted` treibt Tick/
+  Progress/Abschluss im selben Fixed-Step wie die Messung. Deadline über `MonoClock` (lokal monoton).
+  Solange der Link nicht `Ready` ist, steht die Simulation (Pause); Beobachter bleibt bedienbar.
+- **Transport** (`AlphaTransport.cs`, `LoopbackChannel`): TCP 127.0.0.1, Zeilen-JSON (UTF-8),
+  64-KiB-Framing (zu große/ungültige Frames werden verworfen und gezählt, nie ausgeführt), Token-Auth
+  (`service.json` im Run-Verzeichnis: port, token, profile_key), Reader-Thread nur für Zeilen-Split,
+  gesamte Protokoll-Logik im Main-Thread. Kontrollrahmen: `auth`, `hello`(Offer), `ready`(Session/Generation),
+  `blocked`; Datenrahmen sind `WorldMessage` (`observe`, `replay{record}`, `reconcile`, `propose`, `ack`).
+  Ein verspätetes Bild wird verworfen, nie neu etikettiert; ein Fenster ohne Antwort verfällt mit der
+  Frist; Pause schließt ein offenes Wahlfenster (`CloseWindowWithoutProposal`).
+- **Link-Verlust / Pause**: Link weg ⇒ Simulation pausiert, laufender Auftrag wird aus dem echten
+  Messergebnis des Motors abgeschlossen (nie erfunden), `Disconnect`, Reconnect mit neuem Handshake
+  (Offer-Fakten des Dienstes, Replays). Absturz mit offenem angenommenem Auftrag ⇒ `Restore` hält ihn
+  offen, `ConfirmReconciled` verweigert, Gate bleibt `Blocked` (keine fingierte Folge).
+- **Deterministischer Testdienst** (`service/alpha_life/deterministic.py`,
+  `service/run_deterministic_service.py`): nutzt `LifeJournal` + `contract`; Policy: je `observe` der
+  nächste Skript-Vorschlag (`gehen:0.4,drehen:90,…`) oder Schweigen; wendet alle Replays in
+  Sequenzreihenfolge an, quittiert jedes `result` (auch Wiederzustellung), sendet nach `ready`
+  `reconcile(after_seq=last_seq)`. Kein Modell.
+- **Testtreiber**: `TestDriver` ruft nie mehr `Body`/`TryTakeOutcome`; nur `WorldLink.InjectSyntheticAction`
+  bei offenem Fenster (Antwort einmal je Fenster), nur im isolierten Testmodus (`IsolatedTestMode`).
+- **E2E-Nachweis**: PlayMode-Test startet den echten Python-Dienst als Prozess, wartet auf `service.json`,
+  baut die Welt mit `WorldLink`, wartet auf `Ready` und einen vollen Zyklus; prüft `world_journal.jsonl`
+  (Start-Tick, accept, progress, result mit pose) und dass das Python-Journal exakt dasselbe Präfix ist.
+
 ## STOP-Review 29.12.2026: Recovery, gemeinsame Op-Invarianten, `result.pose`
 
 - **Weltjournal-Recovery** (`FileWorldJournal`): exklusive Schreibhoheit (`FileShare.None` + `Lock`
