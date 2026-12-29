@@ -225,7 +225,8 @@ namespace Alpha.Runtime
                             _windowPose = frame.Pose;
                             _windowAnswered = false;
                             WindowsOpened++;
-                            SendWorld(observe);
+                            if (!_ch.SendObservation(observe, frame.Png))
+                            { Block("Sensorbild nicht übertragen: " + _ch.LastError); return; }
                         }
                     }
                 }

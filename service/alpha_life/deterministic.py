@@ -29,6 +29,7 @@ from pathlib import Path
 from . import contract
 from .journal import LifeJournal, JournalError
 from .strict_json import parse_json, ContractError
+from .image_wire import ImageWire
 
 MAX_LINE = 65536
 CTL = "ctl"
@@ -83,6 +84,9 @@ class DeterministicService:
         self.generation = None
         self.errors = 0
         self.phase = "unbound"
+        self.image_wire = ImageWire()
+        self.frames_received = 0
+        self.image_bytes_received = 0
 
     # ------------------------------------------------------------------ frames
 
@@ -162,7 +166,12 @@ class DeterministicService:
                 raise ValueError("observe before ready")
             if msg.seq != self.journal.last_seq:
                 raise ValueError("observe refers to a different journal sequence")
-            return self._propose_for(contract.message_to_dict(msg))
+            png, digest = self.image_wire.consume(msg)
+            self.frames_received += 1
+            self.image_bytes_received += len(png)
+            if self.frames_received == 1 or self.frames_received % 100 == 0:
+                print(f"FRAME_OK count={self.frames_received} bytes={self.image_bytes_received} last_sha256={digest} size={msg.image.width}x{msg.image.height}", flush=True)
+            return self._propose_for(contract.message_to_dict(msg), png)
         if msg.kind == "replay":
             if self.phase not in ("reconciling", "ready"):
                 raise ValueError("replay outside permitted phase")
@@ -183,7 +192,8 @@ class DeterministicService:
             return [ack]
         raise ValueError("unexpected world message type %r" % msg.kind)
 
-    def _propose_for(self, observe: dict):
+    def _propose_for(self, observe: dict, png: bytes):
+        # Deterministic test policy deliberately ignores the verified sensor pixels.
         if not self.script:
             return []  # silence is a valid policy result
         action = self.script[self._script_index % len(self.script)]
@@ -225,6 +235,7 @@ class DeterministicService:
         conn.settimeout(0.5)
         authed = False
         self.phase, self.session, self.generation = "unbound", None, None
+        self.image_wire.reset()
         try:
             while stop_event is None or not stop_event.is_set():
                 try:
@@ -271,6 +282,13 @@ class DeterministicService:
                     if ctl == "ready" and set(obj) == {CTL, "session", "generation"}:
                         self.on_ready(obj["session"], obj["generation"])
                         continue
+                    if ctl in ("image_begin", "image_chunk"):
+                        self._check_binding(obj.get("session"), obj.get("generation"))
+                        if self.phase != "ready" or self.journal.locked:
+                            raise ValueError("image before ready")
+                        if ctl == "image_begin": self.image_wire.begin(obj, self.journal.last_seq)
+                        else: self.image_wire.chunk(obj)
+                        continue
                     if ctl == "blocked" and set(obj) == {CTL, "error"}:
                         return
                     if "type" in obj and CTL not in obj:
@@ -289,6 +307,7 @@ class DeterministicService:
         except OSError:
             return
         finally:
+            self.image_wire.reset()
             self.phase, self.session, self.generation = "unbound", None, None
             try:
                 conn.close()

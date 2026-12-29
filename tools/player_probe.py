@@ -7,6 +7,7 @@ import argparse
 import collections
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -62,6 +63,15 @@ def main():
         assert world[:len(life)] == life, 'journal prefix mismatch'
         assert all(r['seq'] == i for i,r in enumerate(world)), 'sequence gap'
         return world, life
+    def images():
+        rows=[]
+        for path in sorted(work.glob('service-*.stdout')):
+            matches=re.findall(r'FRAME_OK count=(\d+) bytes=(\d+) last_sha256=([0-9a-f]{64}) size=(\d+x\d+)',path.read_text())
+            if matches:
+                count,size,digest,dimensions=matches[-1]
+                rows.append({'service':path.stem,'verified_frames_at_least':int(count),'verified_bytes_at_least':int(size),
+                             'last_sampled_sha256':digest,'dimensions':dimensions})
+        return rows
     summary = {'work': str(work), 'samples': [], 'service_kill': None}
     print('WORK', work, flush=True)
     try:
@@ -90,6 +100,9 @@ def main():
         assert counts['result'] >= 2 and counts['progress'] >= 1, 'no measured cycle'
         assert len(world)-len(life) < 10, 'service lag exceeds ten records'
         assert not args.reconnect or restarted, 'reconnect not exercised'
+        image_proofs=images()
+        assert len(image_proofs)==(2 if args.reconnect else 1), 'no actual verified PNG on every service connection'
+        summary['image_proofs']=image_proofs
         summary.update({'status':'PASS','counts':dict(counts),'world_records':len(world),'life_records':len(life),
                         'seconds':round(time.monotonic()-start_time,1),'last_result':next(r for r in reversed(world) if r['type']=='result')})
     except BaseException as e:

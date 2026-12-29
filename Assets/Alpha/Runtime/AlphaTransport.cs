@@ -4,6 +4,8 @@ using System.IO;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
+using System.Security.Cryptography;
+using Alpha.Contract;
 
 namespace Alpha.Runtime
 {
@@ -165,6 +167,41 @@ namespace Alpha.Runtime
                 LastError = "send failed: " + ex.Message;
                 Connected = false;
                 return false;
+            }
+        }
+
+        public const int MaxImageBytes = 2 * 1024 * 1024;
+        public const int ImageChunkBytes = 3072; // base64 <= strict JSON's 4096-char limit
+
+        /// <summary>Send one complete image bound to its observation, then the observation itself.
+        /// The receiving service must not propose until all bytes and their SHA256 match.</summary>
+        public bool SendObservation(WorldMessage observe, byte[] png)
+        {
+            if (observe == null || observe.Kind != MessageKind.Observe || observe.Image == null ||
+                png == null || png.Length < 33 || png.Length > MaxImageBytes)
+            { LastError = "invalid observation image size"; return false; }
+            string hash;
+            using (var sha = SHA256.Create()) hash = BitConverter.ToString(sha.ComputeHash(png)).Replace("-", "").ToLowerInvariant();
+            string binding = "\"session\":" + JsonOut.Str(observe.Session) + ",\"generation\":" + JsonOut.Int(observe.Generation) +
+                ",\"frame\":" + JsonOut.Str(observe.Frame);
+            string begin = "{\"ctl\":\"image_begin\"," + binding + ",\"op\":" + JsonOut.Str(observe.Op) +
+                ",\"seq\":" + JsonOut.Int(observe.Seq) + ",\"pose_seq\":" + JsonOut.Int(observe.PoseSeq) +
+                ",\"sim_ms\":" + JsonOut.Int(observe.SimMs) + ",\"width\":" + JsonOut.Int(observe.Image.Width) +
+                ",\"height\":" + JsonOut.Int(observe.Image.Height) + ",\"length\":" + JsonOut.Int(png.Length) +
+                ",\"sha256\":" + JsonOut.Str(hash) + "}";
+            var deadline = System.Diagnostics.Stopwatch.StartNew();
+            lock (_writeLock)
+            {
+                if (!Send(begin)) return false;
+                for (int offset = 0; offset < png.Length; offset += ImageChunkBytes)
+                {
+                    if (deadline.ElapsedMilliseconds > 2000) { LastError = "image transfer deadline"; return false; }
+                    int count = Math.Min(ImageChunkBytes, png.Length - offset);
+                    string data = Convert.ToBase64String(png, offset, count);
+                    if (!Send("{\"ctl\":\"image_chunk\"," + binding + ",\"offset\":" + JsonOut.Int(offset) +
+                              ",\"data\":" + JsonOut.Str(data) + "}")) return false;
+                }
+                return Send(MessageWriter.ToJson(observe));
             }
         }
 

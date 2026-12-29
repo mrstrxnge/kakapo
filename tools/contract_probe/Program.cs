@@ -104,8 +104,9 @@ static class Program
                 var pose = new PoseFact { X=0,Y=0,Z=-1.8 };
                 Check(gate.AppendTick(0,1,pose,out var tick,out var err),"start tick "+err);
                 Replay(ch,gate,tick);
-                Check(gate.OpenWindow(new CaptureSnapshot { Frame="f1", PoseSeq=1, Seq=0, SimMs=0 },1000,out var obs,out err),"observe "+err);
-                Send(ch,MessageWriter.ToJson(obs));
+                Check(gate.OpenWindow(new CaptureSnapshot { Frame="f1", PoseSeq=1, Seq=0, SimMs=0, ImageWidth=16, ImageHeight=16 },1000,out var obs,out err),"observe "+err);
+                // Synthetic PNG, not a Unity sensor: the real Player tests verify actual rendered image bytes.
+                Check(ch.SendObservation(obs,Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAEElEQVR4nGNgGAWjYBTAAAADEAABPywr7AAAAABJRU5ErkJggg==")),"synthetic PNG wire transfer");
                 var proposal = Message(ch);
                 Check(gate.ReceivePropose(proposal,out err)==ProposalDisposition.Accepted,"accept "+err);
                 Replay(ch,gate,gate.Journal.Last());

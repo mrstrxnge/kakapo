@@ -1,4 +1,8 @@
 import json
+import base64
+import hashlib
+import struct
+import zlib
 import os
 import sys
 import socket
@@ -21,6 +25,24 @@ def _replay(record, session=None, generation=None):
     return {"v": 1, "type": "replay", "session": session or record["session"], "world": record["world"],
             "revision": record["revision"], "line": record["line"], "generation": generation or record["generation"],
             "record": record}
+
+
+def synthetic_png(w, h):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind+data)&0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB",w,h,8,2,0,0,0))
+            + chunk(b"IDAT",zlib.compress((b"\x00"+b"\x00\x00\x00"*w)*h))+chunk(b"IEND",b""))
+
+
+def send_image(svc, observe, png=None):
+    png = synthetic_png(observe["image"]["width"],observe["image"]["height"]) if png is None else png
+    binding = {k:observe[k] for k in ("session","generation","frame")}
+    meta = {"ctl":"image_begin",**binding, **{k:observe[k] for k in ("op","seq","pose_seq","sim_ms")},
+            "width":observe["image"]["width"],"height":observe["image"]["height"],
+            "length":len(png),"sha256":hashlib.sha256(png).hexdigest()}
+    svc.image_wire.begin(meta,svc.journal.last_seq)
+    for i in range(0,len(png),3072):
+        svc.image_wire.chunk({"ctl":"image_chunk",**binding,"offset":i,"data":base64.b64encode(png[i:i+3072]).decode()})
 
 
 class DeterministicServiceTests(unittest.TestCase):
@@ -68,6 +90,7 @@ class DeterministicServiceTests(unittest.TestCase):
         observe = {"v": 1, "type": "observe", "session": "s1", "world": "alpha01", "revision": "r1", "line": "b1",
                    "generation": 1, "seq": 0, "frame": "f1", "pose_seq": 1, "op": "o1", "sim_ms": 0,
                    "remaining_ms": 8000, "image": {"format": "png", "width": 448, "height": 336}}
+        send_image(svc, observe)
         out = svc.on_world_message(observe, "s1", 1)
         self.assertEqual(len(out), 1)
         prop = out[0]
@@ -249,6 +272,45 @@ class DeterministicServiceTests(unittest.TestCase):
             self.assertAlmostEqual(recovered.record_at(1).pose.z,-1.6)
             self.assertEqual(recovered.sim_ms,100)
 
+    def test_image_required_one_shot_and_bound(self):
+        svc=self.service; self._ready(svc)
+        obs={"v":1,"type":"observe","session":"s1","world":"alpha01","revision":"r1","line":"b1","generation":1,
+             "seq":0,"frame":"f1","pose_seq":1,"op":"o1","sim_ms":0,"remaining_ms":8000,"image":{"format":"png","width":448,"height":336}}
+        with self.assertRaises(ValueError):svc.on_world_message(obs,"s1",1)
+        send_image(svc,obs)
+        wrong=dict(obs,pose_seq=2)
+        with self.assertRaises(ValueError):svc.on_world_message(wrong,"s1",1)
+        self.assertEqual(svc.frames_received,0)
+        send_image(svc,obs)
+        self.assertEqual(len(svc.on_world_message(obs,"s1",1)),1)
+        self.assertEqual(svc.frames_received,1)
+        with self.assertRaises(ValueError):svc.on_world_message(obs,"s1",1)
+
+    def test_bad_image_hash_dimensions_and_oversize(self):
+        svc=self.service; self._ready(svc)
+        obs={"v":1,"type":"observe","session":"s1","world":"alpha01","revision":"r1","line":"b1","generation":1,
+             "seq":0,"frame":"f1","pose_seq":1,"op":"o1","sim_ms":0,"remaining_ms":8000,"image":{"format":"png","width":448,"height":336}}
+        send_image(svc,obs,synthetic_png(16,16))
+        with self.assertRaises(ValueError):svc.on_world_message(obs,"s1",1)
+        send_image(svc,obs);svc.image_wire.data[-1]^=1
+        with self.assertRaises(ValueError):svc.on_world_message(obs,"s1",1)
+        send_image(svc,obs); meta=dict(svc.image_wire.meta,length=2*1024*1024+1);svc.image_wire.reset()
+        with self.assertRaises(ValueError):svc.image_wire.begin(meta,0)
+        self.assertEqual(svc.frames_received,0)
+
+    def test_image_chunk_order_and_crc_and_timeout(self):
+        from alpha_life.image_wire import check_png
+        svc=self.service; self._ready(svc)
+        obs={"v":1,"type":"observe","session":"s1","world":"alpha01","revision":"r1","line":"b1","generation":1,
+             "seq":0,"frame":"f1","pose_seq":1,"op":"o1","sim_ms":0,"remaining_ms":8000,"image":{"format":"png","width":448,"height":336}}
+        send_image(svc,obs);meta=svc.image_wire.meta;svc.image_wire.reset();svc.image_wire.begin(meta,0)
+        with self.assertRaises(ValueError):svc.image_wire.chunk({"ctl":"image_chunk","session":"s1","generation":1,"frame":"f1","offset":1,"data":"AAAA"})
+        with self.assertRaises(ValueError):svc.on_world_message(obs,"s1",1)
+        bad=bytearray(synthetic_png(448,336));bad[-1]^=1
+        with self.assertRaises(ValueError):check_png(bytes(bad),448,336)
+        send_image(svc,obs);svc.image_wire.deadline=0
+        with self.assertRaises(ValueError):svc.on_world_message(obs,"s1",1)
+
     def test_empty_script_stays_silent(self):
         root = Path(self.tmp.name)
         svc = DeterministicService(root / "profile3", "alpha01", "r1", "b1", parse_script(""))
@@ -257,6 +319,7 @@ class DeterministicServiceTests(unittest.TestCase):
             observe = {"v": 1, "type": "observe", "session": "s1", "world": "alpha01", "revision": "r1", "line": "b1",
                        "generation": 1, "seq": 0, "frame": "f1", "pose_seq": 1, "op": "o1", "sim_ms": 0,
                        "remaining_ms": 8000, "image": {"format": "png", "width": 448, "height": 336}}
+            send_image(svc, observe)
             self.assertEqual(svc.on_world_message(observe, "s1", 1), [], "silence is a valid deterministic policy")
         finally:
             svc.journal.close()

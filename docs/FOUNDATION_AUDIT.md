@@ -121,3 +121,22 @@ keine Freigabe und kein künstliches Ergebnis. Keine produktiven Profile.
   ursprüngliche Observation, nicht der vorherige Journalrecord).
 - 91/91 Python, 65/65 Unity EditMode (12 gemeinsame Flows), 23/23 echte Metal
   PlayMode bestanden. Kein Snapshot-Formatwechsel. Langlauf noch offen.
+
+
+## Tatsächlicher PNG-Sensordurchstich
+- Authentifizierter gebundener Chunk-Transfer (2 MiB Limit, 3072 Bytes je
+  Chunk, SHA256, Dimensions-/PNG-Chunk-CRC-Prüfung, Einmalverbrauch, keine
+  Bildpersistenz, keine Modellinterpretation). Falsch gebundene, unvollständige,
+  übergroße, abgelaufene und/oder beschädigte Bilder bekommen keinen Vorschlag.
+- 94 Python, 65 EditMode, 23 Metal-PlayMode bestanden. Reale macOS-App: 12 s,
+  225/225 identische Journalrecords, 14 echte Motorresultate; Python-Kill und
+  Wiederverbindung 2,66 s inkl. 2 s Wartezeit. Echte Metal-POV-PNGs 448×336,
+  vor Restart 61.730 Bytes, SHA d47c9756…, danach 52.279 Bytes, SHA 5f17bdb1….
+  Beide vom Dienst anhand Bytes/CRC/Hash validiert. Der Prüfharness verlangt
+  nun eine tatsächliche PNG-Empfangsbestätigung auf jeder Dienstverbindung.
+- Enginefreier Probe mit Unity-gebündeltem .NET 10 auf Mac kompiliert, startet
+  jedoch nicht: macOS .NET 10 unterstützt FileStream.Lock nicht. Kein
+  stilles Abschalten der exklusiven Journal-Sperre. Unity-Mono unterstützt
+  sie, die eigentlichen Mac-Player-/Editor-Tests sind grün. Linux .NET 8
+  hatte vorher den echten TCP-Kill-Test bestanden; diese neue Wire-Version
+  ist in echter Unity bereits geprüft, .NET-8-Standalone-Retest noch offen.

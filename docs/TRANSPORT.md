@@ -23,9 +23,24 @@ Token und Port in service.json (Dateimodus 0600 beim Erzeugen).
    offene op bleibt gesperrt. Erst dann ready. Falls eine Quittung fehlt,
    sendet C# das Resultat erneut; Python quittiert mit aktueller Bindung.
 6. Start-Tick, Accept, Progress, Result, Tick folgen in der echten Reihenfolge.
-   Bild-Metadaten dürfen nur aus einem gebundenen fertiggestellten Frame
-   stammen. Der tatsächliche PNG-Transfer ist noch offen; der deterministische
-   Testdienst simuliert keine Bildverständnis-Leistung.
+   Bild-Metadaten und PNG-Bytes stammen aus derselben gebundenen fertiggestellten
+   Aufnahme. Der deterministische Testdienst validiert den Transport, versteht
+   jedoch keine Pixel und verwendet weiterhin nur seine explizite Testpolicy.
+
+## Sensorbild auf derselben authentisierten Verbindung
+
+Vor jedem observe: `image_begin` mit Session/Generation/Frame/Op, seq,
+pose_seq, sim_ms, Breite/Höhe, Byte-Länge und SHA256. Danach exakt geordnete
+`image_chunk`-Frames mit gleicher Session/Generation/Frame, Byte-Offset und
+bis zu 3072 Rohbytes (Base64 maximal 4096 Zeichen). Maximal ein Bild im
+Empfangspuffer, maximal 2 MiB PNG. 2 s Sendedauerbudget, 5 s Gültigkeit am
+Empfänger; kein Akzeptieren einer Observation ohne vollständige passende
+Bytes. PNG-Signatur, IHDR-Abmessungen, Chunk-CRC und exaktes IEND werden
+validiert (keine Pixeldekompression). Transfer ist flüchtig, nicht Teil des
+weltseitigen Journals, wird bei Disconnect und Verbrauch verworfen. Ein
+Fehler sperrt die Verbindung; kein Vorschlag aus einem fehlenden oder
+fremden Bild. Der spätere Modelladapter erhält die validierten PNG-Bytes
+statt einer globalen Bilddatei oder einer erfundenen Beschreibung.
  
 Pause: Aufnahme/Entscheidung entwerten, Körper stoppen, tatsächliche Teilfolge
 sichern. Socket schließen; explizites Resume beginnt frische Sitzung
