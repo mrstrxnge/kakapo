@@ -8,6 +8,7 @@ import http.client
 import json
 import pathlib
 import socket
+import signal
 import subprocess
 import sys
 import tempfile
@@ -50,7 +51,16 @@ def main():
                 "--player",str(args.player.resolve()),"--endpoint",f"http://127.0.0.1:{port}/v1/chat/completions",
                 "--model","kakapo-local-vision","--seconds",str(args.seconds)])
             procs.append(result)
-            if result.wait(timeout=args.seconds+60)!=0:raise RuntimeError("real vision probe failed; inspect output")
+            deadline=time.monotonic()+args.seconds+60
+            while result.poll() is None and time.monotonic()<deadline:
+                if proc.poll() is not None:
+                    result.send_signal(signal.SIGINT)
+                    try:result.wait(10)
+                    except subprocess.TimeoutExpired:pass
+                    raise RuntimeError(f"local model server exited {proc.returncode}; inspect isolated model log")
+                time.sleep(.25)
+            if result.poll() != 0:
+                raise RuntimeError("real vision probe failed or exceeded its test deadline; inspect output")
         finally:
             for process in reversed(procs):
                 if process.poll() is None:
