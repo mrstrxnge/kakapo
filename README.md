@@ -16,6 +16,8 @@ Repo: https://github.com/mrstrxnge/kakapo
 
 Neu: [Phase C1 – erste physische Weltinteraktion](docs/PHASE_C_INTERACTION.md) (Weltrevision r2). Die statische Referenz r1 bleibt erhalten.
 
+Optional: [C2 – Wahrnehmung und selbst erlernte Skills](docs/EXPERIENTIAL_LEARNING_PLAN.md). Das Lernmodul läuft separat vom Core; standardmäßig bleibt die synthetische Test-Policy unverändert.
+
 Phasenstand, Abnahmematrix und offene Punkte: `docs/ALPHA_STATE.md`.
 Entscheidungen und Vertragsdetails: `docs/DECISIONS.md`.
 
@@ -26,5 +28,5 @@ tools/run_editmode_tests.sh   # Vertrag/Fixtures/Gate, headless (67 Tests)
 tools/run_playmode_tests.sh   # Raum/Physik/Rendering im Editor (mindestens 35 Tests)
 tools/build_scene.sh          # Assets/Alpha/Scenes/SmallRoom.unity neu erzeugen
 tools/build_player.sh         # out/player/Kakapo.app mit Build-Stamp
-cd service && python3 -m unittest discover -s tests -v   # Lebensdienst-Kern (95 Tests)
+cd service && python3 -m unittest discover -s tests -v   # Lebensdienst-Kern (mindestens 110 Tests)
 ```

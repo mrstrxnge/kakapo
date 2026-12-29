@@ -89,6 +89,11 @@ class DeterministicService:
         self.frames_received = 0
         self.image_bytes_received = 0
 
+    @property
+    def proposal_mode(self):
+        """Policy capability; default deterministic/test behavior unchanged."""
+        return "service" if self.script else "synthetic"
+
     # ------------------------------------------------------------------ frames
 
     def make_offer(self) -> dict:
@@ -327,7 +332,7 @@ class DeterministicService:
         srv.settimeout(0.25)
         port = srv.getsockname()[1]
         info = {"port": port, "wire_version": WIRE_VERSION, "token": self.token, "pid": os.getpid(), "profile_key": self.journal.profile_key,
-                "proposal_mode": "service" if self.script else "synthetic"}
+                "proposal_mode": self.proposal_mode}
         tmp = rundir / ("service.json." + secrets.token_hex(8) + ".tmp")
         fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
