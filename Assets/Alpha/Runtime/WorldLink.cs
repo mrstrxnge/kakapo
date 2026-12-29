@@ -228,7 +228,14 @@ namespace Alpha.Runtime
                             _windowAnswered = false;
                             WindowsOpened++;
                             if (!_ch.SendObservation(observe, frame.Png))
-                            { Block("Sensorbild nicht übertragen: " + _ch.LastError); return; }
+                            {
+                                // No accept/motor reservation exists yet. A peer lost
+                                // during image transport is recoverable by a fresh
+                                // session, never by replaying the old image or action.
+                                if (!_ch.Connected) OnLinkLost();
+                                else Block("Sensorbild nicht übertragen: " + _ch.LastError);
+                                return;
+                            }
                         }
                     }
                 }
@@ -955,9 +962,21 @@ namespace Alpha.Runtime
                     (cube.Held ? "true" : "false") + ",\"collider\":" + (cube.Movable.enabled ? "true" : "false") +
                     ",\"x\":" + JsonOut.Num(t.x) + ",\"y\":" + JsonOut.Num(t.y) + ",\"z\":" + JsonOut.Num(t.z) + "}}";
             }
+            if (_windowObserve != null)
+                json = json.Substring(0, json.Length - 1) + ",\"window_op\":" + JsonOut.Str(_windowObserve.Op) + "}";
             byte[] data = System.Text.Encoding.UTF8.GetBytes(json);
             using (var fs = new FileStream(Path.Combine(RunDirectory, name), FileMode.CreateNew, FileAccess.Write, FileShare.Read))
             { fs.Write(data, 0, data.Length); fs.Flush(true); }
+        }
+        private void AuditImageChunk()
+        {
+            WriteAudit("audit-image-window.json", "after-first-image-chunk");
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (!File.Exists(Path.Combine(RunDirectory, "audit-image-release")) &&
+                   watch.ElapsedMilliseconds < 10000)
+                System.Threading.Thread.Sleep(10);
+            if (!File.Exists(Path.Combine(RunDirectory, "audit-image-release")))
+                Environment.Exit(86);
         }
 #endif
         [System.Diagnostics.Conditional("KAKAPO_AUDIT_PROBE")]
@@ -971,6 +990,8 @@ namespace Alpha.Runtime
             int occurrence = Array.IndexOf(args, "-kakapoAuditInteractionOccurrence");
             if (_auditEnabled && occurrence >= 0 && occurrence + 1 < args.Length)
                 int.TryParse(args[occurrence+1], out _auditInteractionOccurrence);
+            if (_auditEnabled && Array.IndexOf(args, "-kakapoAuditImageDisconnect") >= 0)
+                _ch.AuditAfterFirstImageChunk = AuditImageChunk;
 #endif
         }
         [System.Diagnostics.Conditional("KAKAPO_AUDIT_PROBE")]
