@@ -169,6 +169,24 @@ class LearningTests(unittest.TestCase):
         self.assertEqual(self.context()["confirmed_own_experiences"],[])
         self.assertEqual(self.s.learning_store.index(),[])
 
+    def test_reflection_after_evidence_creates_own_skill_without_physical_action(self):
+        self.s.learning_policy.reflection_after=2
+        a=self.experience();b=self.experience()
+        self.assertEqual(self.observe(response(learn=mutate(ids=(a,b))))[1],[])
+        self.assertEqual(self.context()["mode"],"reflection")
+        self.assertEqual(self.s.learning_store.current("local-experiment")["version"],1)
+        self.observe(response())
+        self.assertEqual(self.context()["mode"],"decision")
+
+    def test_reflection_can_decline_and_never_emit_a_motor_proposal(self):
+        self.s.learning_policy.reflection_after=2
+        self.experience();self.experience()
+        self.assertEqual(self.observe(response(WALK))[1],[])
+        self.assertEqual(self.context()["mode"],"reflection")
+        self.assertEqual(self.s.learning_store.index(),[])
+        self.observe(response())
+        self.assertEqual(self.context()["mode"],"decision")
+
     def test_silent_own_perception_is_remembered_but_not_physical_evidence(self):
         self.observe({"seen":"An untested visual impression","action":None})
         self.observe(response())

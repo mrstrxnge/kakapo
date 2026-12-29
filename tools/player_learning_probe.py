@@ -59,6 +59,9 @@ class Fixture:
         loaded=context["loaded_skill"]
         ids={e["id"] for e in ex}
         out={"seen":"Fixture: verified image received","action":None}
+        reflection=context.get("mode")=="reflection"
+        if reflection and self.stage<len(SCRIPT):
+            return out
         if self.stage < len(SCRIPT):
             if self.stage == 0 or ids-self.previous_seen:
                 self.previous_seen=ids
@@ -84,7 +87,7 @@ class Fixture:
                 return out
             uses=[e for e in interactions if e["used_skill"]=={"id":"fixture-method","version":1}]
             if not uses:
-                out.update(action={"kind":"interagieren"},use="fixture-method")
+                if not reflection:out.update(action={"kind":"interagieren"},use="fixture-method")
             else:
                 out["learn"]={"op":"revise","id":"fixture-method","base_version":1,
                               "title":"Fixture: method checked again","trigger":"A similar test view",
@@ -95,7 +98,7 @@ class Fixture:
             self.observed_v2=True
             if loaded is None:
                 out["recall"]="fixture-method"
-            elif not any(e["used_skill"]=={"id":"fixture-method","version":2} for e in ex):
+            elif not reflection and not any(e["used_skill"]=={"id":"fixture-method","version":2} for e in ex):
                 out.update(action={"kind":"interagieren"},use="fixture-method")
         return out
 

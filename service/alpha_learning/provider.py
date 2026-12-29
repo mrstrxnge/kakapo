@@ -71,6 +71,14 @@ class LocalVisionProvider:
     def complete(self, system: str, context: str, png: bytes, timeout: float) -> str:
         if not 0 < len(png) <= MAX_IMAGE:
             raise ProviderError("invalid bounded image")
+        schema = DECISION_SCHEMA
+        try:
+            reflection = json.loads(context).get("mode") == "reflection"
+        except (ValueError,TypeError,AttributeError):
+            reflection = False
+        if reflection:
+            schema = {**DECISION_SCHEMA, "properties":{
+                **DECISION_SCHEMA["properties"],"action":{"type":"null"}}}
         data = {
             "model": self.model,
             "messages": [
@@ -81,7 +89,7 @@ class LocalVisionProvider:
                                                     base64.b64encode(png).decode("ascii")}}]},
             ],
             "max_tokens": self.max_tokens, "temperature": 0.3, "stream": False,
-            "response_format": {"type":"json_object","schema":DECISION_SCHEMA},
+            "response_format": {"type":"json_object","schema":schema},
             "chat_template_kwargs": {"enable_thinking": False},
         }
         conn = http.client.HTTPConnection(self.host, self.port, timeout=max(0.1, timeout))

@@ -59,6 +59,7 @@ class ExperienceIndex:
         self.journal, self.store = journal, store
         self.cursor = -1
         self.pending = None
+        self.total_own = 0
         self.recent = deque(maxlen=limit)
 
     def update(self):
@@ -74,6 +75,7 @@ class ExperienceIndex:
                         a, r = message_to_dict(accept), message_to_dict(record)
                         base = self.journal.record_at(accept.base_seq)
                         own = body_sense(base.pose if base else None, record.pose)
+                        self.total_own += 1
                         self.recent.append({
                             "id": record.seq, "sim_ms": record.sim_ms,
                             "action": a["action"], "status": record.status,

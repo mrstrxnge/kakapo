@@ -109,6 +109,14 @@ Koordinatenlisten, Physik, Journalschreiber, Dateisystem, Shell oder Zugangsdate
 
 ### Skills und Rückkopplung
 
+- Eine freiwillige Nachbetrachtung ist nach sechs neuen bestätigten eigenen
+  Erfahrungen oder einer neuen fehlgeschlagenen/abgebrochenen Skill-Anwendung
+  möglich. Sie ersetzt einen gewöhnlichen Modellaufruf im selben
+  Anfragelimit; in diesem Aufruf sind physische Aktionen ausgeschlossen.
+  Die KI kann einen Skill formulieren, laden, korrigieren, archivieren oder
+  entscheiden, dass es nichts zu speichern gibt. Kein wiederholtes Erzwingen
+  einer Reflexion nach Ausfall; die Taktung ist flüchtig, die Skills sind
+  dagegen dauerhaft. Das ist die Kakapo-Entsprechung zum Hermes-Review.
 - Start mit leerer Bibliothek. Der Agent entscheidet selbst, ob sich aus
   zwei oder mehr bestätigten Erfahrungen eine wiederverwendbare Methode
   ergibt. Ein Skill enthält ID, Titel, Auslöser, wenige deklarative Schritte

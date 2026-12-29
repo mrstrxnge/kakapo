@@ -45,18 +45,25 @@ experience. To retire: {"op":"retire","id":"...","base_version":1,
 Learning is optional. Do not fabricate a skill if nothing is learned.
 Keep response short: no markdown, commentary, tool calls or extra fields."""
 
+REFLECTION = """This is a brief opportunity to reflect on your own recent
+confirmed experiences. Return action:null. If a repeatable, useful procedure
+or correction emerged, you may create, recall, revise or retire a skill using
+only actual evidence. You may instead decide there is nothing worth saving.
+Do not invent a task, goal, reward, action result or known affordance."""
 MAX_CONTEXT = 16000
 
 
 class LearningPolicy:
     def __init__(self, journal, store, provider, *, request_timeout=5.8,
-                 min_call_seconds=1.5, idle_sim_ms=10000, max_calls_minute=12):
+                 min_call_seconds=1.5, idle_sim_ms=10000, max_calls_minute=12, reflection_after=6):
         if not 0.1 <= request_timeout <= 6.5 or not 0 <= min_call_seconds <= 60:
             raise ValueError("invalid bounded model timing")
         if type(idle_sim_ms) is not int or not 0 <= idle_sim_ms <= 600000:
             raise ValueError("invalid idle interval")
         if type(max_calls_minute) is not int or not 1 <= max_calls_minute <= 60:
             raise ValueError("invalid model request rate")
+        if type(reflection_after) is not int or not 2 <= reflection_after <= 20:
+            raise ValueError("invalid reflection interval")
         self.journal, self.store = journal, store
         self.flight = SingleFlight(provider)
         self.index = ExperienceIndex(journal, store)
@@ -64,13 +71,15 @@ class LearningPolicy:
         self.min_call_seconds = min_call_seconds
         self.idle_sim_ms = idle_sim_ms
         self.max_calls_minute = max_calls_minute
+        self.reflection_after = reflection_after
+        self.last_reflection_count = None
         self.calls = deque()
         self.last_sim = None
         self.last_result = -1
         self.loaded = None
         self.recalled_pending = False
         self.fault = None
-        self.stats = {"calls":0,"sent":0,"silence":0,"rejected":0,"skills":0}
+        self.stats = {"calls":0,"sent":0,"silence":0,"rejected":0,"skills":0,"reflections":0}
 
     def _eligible(self, observe, now):
         while self.calls and self.calls[0] <= now - 60:
@@ -102,11 +111,20 @@ class LearningPolicy:
         try:
             self.store.check_owned()
             self.index.update()
+            if self.last_reflection_count is None:
+                # A restart does not force reflection on the same historical loop.
+                self.last_reflection_count = self.index.total_own
             if not self._eligible(observe, now):
                 return []
             budget = min(self.request_timeout, observe["remaining_ms"]/1000.0 - 1.25)
             if budget < 0.1:
                 return []
+            latest = self.index.recent[-1] if self.index.recent else None
+            fresh_after_reflection = self.index.total_own > self.last_reflection_count
+            used_skill_failure = bool(latest and latest["used_skill"] and latest["status"] != "applied")
+            reflection = fresh_after_reflection and (
+                self.index.total_own - self.last_reflection_count >= self.reflection_after or used_skill_failure)
+            mode = "reflection" if reflection else "decision"
             index = self.store.index()
             full = None
             if self.loaded is not None:
@@ -116,7 +134,7 @@ class LearningPolicy:
                 else:
                     full = self.store.full(self.loaded[0])
             perceptions = self.store.recent_perceptions()
-            context = json.dumps({"confirmed_own_experiences":self.index.context(),
+            context = json.dumps({"mode":mode,"confirmed_own_experiences":self.index.context(),
                                   "recent_unverified_visual_interpretations":perceptions,
                                   "skill_index":index, "loaded_skill":full},
                                  ensure_ascii=False, separators=(",",":"))
@@ -125,7 +143,7 @@ class LearningPolicy:
                 context_items = self.index.context()
                 while context_items and len(context.encode("utf-8")) > MAX_CONTEXT:
                     context_items.pop(0)
-                    context = json.dumps({"confirmed_own_experiences":context_items,
+                    context = json.dumps({"mode":mode,"confirmed_own_experiences":context_items,
                                           "recent_unverified_visual_interpretations":perceptions,
                                           "skill_index":index, "loaded_skill":full},
                                          ensure_ascii=False,separators=(",",":"))
@@ -141,9 +159,15 @@ class LearningPolicy:
         self.last_result = self.index.latest
         self.recalled_pending = False
         self.stats["calls"] += 1
+        if reflection:
+            # One optional opportunity, never a repeated mandatory reflection
+            # loop after an unavailable or unhelpful response.
+            self.last_reflection_count = self.index.total_own
+            self.stats["reflections"] += 1
+            print(f"LEARNING_REFLECTION own_confirmed={self.index.total_own}",flush=True)
         deadline = now + budget
         try:
-            raw = self.flight.call(SYSTEM, context, png, deadline-time.monotonic())
+            raw = self.flight.call(SYSTEM + ("\n" + REFLECTION if reflection else ""), context, png, deadline-time.monotonic())
             parse_json(raw)  # strict duplicate keys, numbers and depth
             reply = json.loads(raw)
             if (not isinstance(reply, dict) or not {"seen","action"} <= set(reply) or
@@ -152,6 +176,8 @@ class LearningPolicy:
             seen = text_field(reply["seen"],360,"perception hypothesis")
             action, recall, use, learning = (reply.get(k) for k in ("action","recall","use","learn"))
             proposal = None
+            if reflection and action is not None:
+                raise LearningError("reflection may not emit a physical action")
             if action is not None:
                 if not isinstance(action,dict):
                     raise LearningError("action must be one object or null")
